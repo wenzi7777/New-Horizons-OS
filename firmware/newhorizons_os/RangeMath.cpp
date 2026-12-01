@@ -93,12 +93,24 @@ float rfbFromPoints(const float* vrefMv, const float* offMv, const float* onMv, 
 
 float autoRangeNextVrefMv(const AutoRangeInput& in) {
   const float current = in.currentVrefMv;
+  if (in.framesAtVref == 0) {
+    return current;  // the last frame was read at the old Vref
+  }
   if (in.saturatedRows > 0) {
-    const float next = current * kAutoRangeLowerFactor;
-    return next < in.floorMv ? in.floorMv : next;
+    return in.floorMv;
   }
   if (current > in.ceilingMv) {
     return in.ceilingMv;
+  }
+  if (in.settling) {
+    if (!(in.windowPeakMv > 0.0f) || !(current > 0.0f)) {
+      return current;
+    }
+    float next = current * (kAutoRangeSettleTargetMv / in.windowPeakMv);
+    if (!(next >= current * kAutoRangeMinRaiseFactor)) {
+      return current;  // even the floor leaves no room to raise
+    }
+    return next > in.ceilingMv ? in.ceilingMv : next;
   }
   if (in.quietMs < kAutoRangeRaiseHoldMs || in.windowMs < kAutoRangeRaiseHoldMs ||
       !(in.windowPeakMv > 0.0f) || !(current > 0.0f)) {

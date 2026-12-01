@@ -60,21 +60,33 @@ float rfbFromPoints(const float* vrefMv, const float* offMv, const float* onMv, 
 inline bool isSaturatedMv(float voutMv) { return voutMv >= kSaturationMv; }
 
 // Auto range: one step of the Vref chooser (v2.0.F, conductance output).
-// It moves both ways:
-//   - a measured row clipped in the last frame: Vref x 0.8, down to the floor;
-//   - nothing clipped for kAutoRangeRaiseHoldMs, and the window has run as long
-//     at this Vref: raise it toward where the window's peak would sit at
-//     kAutoRangeTargetPeakMv (Vout scales with Vref), at most x1.25 a step and
-//     never above the ceiling. Peaks between the target and the rail are left
-//     alone (hysteresis), so it does not hunt at the edge of saturation.
+// Nothing moves until a frame has been read at the current Vref. Then:
+//   - a measured row clipped in that frame: straight to the floor ("drop"). How
+//     far past the rail it went is unknown, so one step clears every row;
+//   - settling (just dropped, see kAutoRangeSettleMs): the frame at the floor
+//     measured every row, and Vout - Vref scales exactly with Vref, so one jump
+//     puts the peak at kAutoRangeSettleTargetMv: no x1.25 cap, no waiting. A
+//     heavy press finds its Vref in two frames instead of x0.8 every 400 ms
+//     (700 -> 183 mV took 2.4 s that way);
+//   - otherwise, nothing clipped for kAutoRangeRaiseHoldMs, and the window has
+//     run as long at this Vref: raise it toward where the window's peak would
+//     sit at kAutoRangeTargetPeakMv, at most x1.25 a step and never above the
+//     ceiling. Peaks between the target and the rail are left alone
+//     (hysteresis), so it does not hunt at the edge of saturation.
 //   - above the ceiling (the operator lowered the limit): back to the ceiling.
 // Only rows with a measured Rfb count, for the peak and the saturation alike:
 // a row without Rfb has no feedback and sits at the rail.
-static constexpr float kAutoRangeLowerFactor = 0.8f;
 static constexpr float kAutoRangeMaxRaiseFactor = 1.25f;
 static constexpr float kAutoRangeMinRaiseFactor = 1.03f;
 static constexpr float kAutoRangeTargetPeakMv = 2000.0f;
 static constexpr uint32_t kAutoRangeRaiseHoldMs = 5000;
+// After a drop: the jump aims lower than the slow target, leaving x1.9 of
+// headroom for a press that is still building; the slow rule lifts it later.
+static constexpr float kAutoRangeSettleTargetMv = 1600.0f;
+static constexpr uint32_t kAutoRangeSettleMs = 1500;
+// Vref reaches the amplifiers through R1 1k + C2 100 nF (tau 100 us): after a
+// change the scan waits this long (10 tau, under 0.1 mV left of a 700 mV step).
+static constexpr uint32_t kVrefSettleUs = 1000;
 // Auto range's own ceiling, whatever limit the operator set: kept below the
 // GPIO45 strap risk (about 0.8 V), the same top rfb_measure fits up to.
 static constexpr float kAutoRangeMaxVrefMv = 750.0f;
@@ -83,12 +95,49 @@ struct AutoRangeInput {
   float currentVrefMv = 0.0f;
   size_t saturatedRows = 0;  // measured rows that clipped in the last frame
   uint32_t quietMs = 0;      // since a measured row last clipped
-  float windowPeakMv = 0.0f; // highest measured-row reading since Vref last moved
+  float windowPeakMv = 0.0f; // highest measured-row reading lately (AutoRangePeakWindow)
   uint32_t windowMs = 0;     // how long that window has run
   float floorMv = 0.0f;
   float ceilingMv = 0.0f;
+  uint32_t framesAtVref = 0; // frames read since Vref last moved
+  bool settling = false;     // dropped lately and not yet jumped back
 };
 float autoRangeNextVrefMv(const AutoRangeInput& in);
+
+// The peak auto range raises on: the highest measured-row reading of the last
+// kAutoRangeRaiseHoldMs to 2 x that, kept in two buckets that roll. A peak that
+// only lived until Vref last moved would keep a heavy press forever once the
+// load is gone (Vref then never climbs back; seen on the bench 2026-12-02).
+// reset() when Vref moves: peaks read at the old Vref no longer apply.
+struct AutoRangePeakWindow {
+  float current = 0.0f;   // peak since bucketStartMs
+  float previous = 0.0f;  // peak of the bucket before (0 when none)
+  uint32_t bucketStartMs = 0;
+
+  void reset(uint32_t nowMs) {
+    current = 0.0f;
+    previous = 0.0f;
+    bucketStartMs = nowMs;
+  }
+  // Start a new bucket once this one has run kAutoRangeRaiseHoldMs; after a gap
+  // of twice that, the old bucket is too old to keep.
+  void roll(uint32_t nowMs) {
+    const uint32_t age = nowMs - bucketStartMs;
+    if (age < kAutoRangeRaiseHoldMs) {
+      return;
+    }
+    previous = age < 2 * kAutoRangeRaiseHoldMs ? current : 0.0f;
+    current = 0.0f;
+    bucketStartMs = nowMs;
+  }
+  void add(float peakMv, uint32_t nowMs) {
+    roll(nowMs);
+    if (peakMv > current) {
+      current = peakMv;
+    }
+  }
+  float peakMv() const { return current > previous ? current : previous; }
+};
 
 // min(operator limit, kAutoRangeMaxVrefMv), and never below the floor.
 float autoRangeCeilingMv(float limitMv, float floorMv);

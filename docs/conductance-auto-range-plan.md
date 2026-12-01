@@ -104,6 +104,14 @@ G [µS] = (Vout − Vref − offset) / (Vref × Rfb) × 1e6
 - **上限 = min(使用者 limit, 750 mV)。** 使用者把 limit 調到 800 以上，只代表手動 `set_vref` 時自負 GPIO45 strap 的風險，不代表同意 auto 長時間停在危險區。
 - 開機、重啟、關機前仍一律回到 330 mV，EEPROM 不動（`VrefPolicy` 不變）。
 
+**2026-12-02 實機後修正**（四象限剪力感測器、Rfb 20k、V6 腔；數據 `tactile-shear-experiment/recordings/20261202_autorange_v20f`）
+
+- 上升用的峰值改為滾動視窗（`AutoRangePeakWindow`，兩個 5 s 桶，看最近 5–10 s）。原本只在 Vref 改變時才清掉，卸載後高壓峰值一直留著，Vref 停在 183 mV 不再上升。
+- 下降改為「猛降 + 精準回升」：飽和就直接降到下限 100 mV；下一幀所有列都量得到，利用 Vout − Vref ∝ Vref 一步跳到峰值 1600 mV 的位置（`kAutoRangeSettleTargetMv`，不受 ×1.25 與 5 s 限制，`kAutoRangeSettleMs` 1.5 s 內有效）。原本 ×0.8 每 400 ms 一步，700 → 183 mV 要 2.4 s。
+- 每次決策至少要有一幀是在目前 Vref 下掃的（`framesAtVref`）；range 任務改每 2 ms 跑。
+- Vref 改變後掃描先等 1 ms（R1 1k × C2 100 nF，τ = 100 µs，`kVrefSettleUs`），避免前幾個 column 讀到還在變的 Vref。
+- 未做：同一幀內以低 Vref 重讀飽和 column（HDR）；要先量 Vref 步階響應，且要改 wire 格式。
+
 **每幀資料**（`extensions` TLV）
 
 - 當下的 Vref（mV，u16）。

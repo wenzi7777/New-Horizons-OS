@@ -335,6 +335,7 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   // captured in the other unit leaves the value as it is (Calibration::apply).
   const bool conductance = range_ != nullptr && range_->conductance();
   if (range_) {
+    range_->waitVrefSettled();
     range_->beginFrame();
   }
   uint16_t colMajorIdx = 0;

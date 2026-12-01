@@ -92,8 +92,9 @@ void RangeCompensator::saveSettings() {
 }
 
 void RangeCompensator::resetWindow(uint32_t nowMs) {
-  windowPeakMv_ = 0.0f;
+  peakWindow_.reset(nowMs);
   windowStartMs_ = nowMs;
+  framesAtVref_ = 0;
 }
 
 bool RangeCompensator::setMode(RangeMode mode) {
@@ -119,8 +120,21 @@ bool RangeCompensator::setLeakCompensation(bool on) {
 void RangeCompensator::setVrefMv(float mv) {
   if (mv > vrefMv_ + 0.5f || mv < vrefMv_ - 0.5f) {
     resetWindow(millis());  // the window's peak was read at the old Vref
+    vrefMoving_ = true;
+    vrefChangedUs_ = micros();
   }
   vrefMv_ = mv;
+}
+
+void RangeCompensator::waitVrefSettled() {
+  if (!vrefMoving_) {
+    return;
+  }
+  const uint32_t elapsed = micros() - vrefChangedUs_;
+  if (elapsed < kVrefSettleUs) {
+    delayMicroseconds(kVrefSettleUs - elapsed);
+  }
+  vrefMoving_ = false;
 }
 
 void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, const RfbRowStatus* status,
@@ -210,10 +224,9 @@ void RangeCompensator::endFrame(uint32_t nowMs) {
     ++satFrames_;
     lastSatMs_ = nowMs;
   }
-  if (framePeakMv_ > windowPeakMv_) {
-    windowPeakMv_ = framePeakMv_;
-  }
+  peakWindow_.add(framePeakMv_, nowMs);
   framePeakMv_ = 0.0f;
+  ++framesAtVref_;
 }
 
 void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
@@ -224,9 +237,7 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   setVrefMv(static_cast<float>(vref.vrefMv()));
   autoCeilingMv_ = autoRangeCeilingMv(static_cast<float>(vref.limitMv()), static_cast<float>(kVrefMinMv));
   if (mode_ != RangeMode::Auto || rfbKnownRows() == 0) {
-    return;
-  }
-  if (nowMs - lastAutoStepMs_ < kAutoStepMinMs) {
+    settling_ = false;
     return;
   }
   // No frame for a while (scan stopped or stalled): the saturation mask and the
@@ -234,14 +245,26 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   if (!autoRangeFrameFresh(haveFrame_, nowMs - lastFrameMs_)) {
     return;
   }
+  if (settling_ && static_cast<int32_t>(nowMs - settleUntilMs_) > 0) {
+    settling_ = false;  // the jump never came (nothing to raise to): slow rules again
+  }
+  // A drop or a settle jump acts on the very next frame; the slow steps keep
+  // their pace.
+  const bool fast = lastSatMask_ != 0 || settling_;
+  if (!fast && nowMs - lastAutoStepMs_ < kAutoStepMinMs) {
+    return;
+  }
   AutoRangeInput in;
   in.currentVrefMv = vrefMv_;
   in.saturatedRows = static_cast<size_t>(__builtin_popcount(lastSatMask_));
   in.quietMs = nowMs - lastSatMs_;
-  in.windowPeakMv = windowPeakMv_;
+  in.windowPeakMv = peakWindow_.peakMv();
   in.windowMs = nowMs - windowStartMs_;
   in.floorMv = static_cast<float>(kVrefMinMv);
   in.ceilingMv = autoCeilingMv_;
+  in.framesAtVref = framesAtVref_;
+  in.settling = settling_;
+  const float before = vrefMv_;
   const float next = autoRangeNextVrefMv(in);
   if (next > vrefMv_ + 0.5f || next < vrefMv_ - 0.5f) {
     const char* failure = "";
@@ -250,6 +273,13 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
       resetWindow(nowMs);
       lastAutoStepMs_ = nowMs;
       ++autoSteps_;
+      if (next < before) {
+        // Dropped on a clip: the next frame measures every row, then one jump back.
+        settling_ = true;
+        settleUntilMs_ = nowMs + kAutoRangeSettleMs;
+      } else {
+        settling_ = false;
+      }
     }
   }
 }
@@ -305,7 +335,7 @@ String RangeCompensator::statusJson() const {
   jsonUnsignedField(out, "saturated_rows", __builtin_popcount(lastSatMask_), first);
   jsonUnsignedField(out, "saturated_rows_mask", lastSatMask_, first);
   jsonUnsignedField(out, "saturated_frames", satFrames_, first);
-  jsonUnsignedField(out, "window_peak_mv", static_cast<uint32_t>(windowPeakMv_ + 0.5f), first);
+  jsonUnsignedField(out, "window_peak_mv", static_cast<uint32_t>(peakWindow_.peakMv() + 0.5f), first);
   jsonUnsignedField(out, "auto_steps", autoSteps_, first);
   out += "}";
   return out;

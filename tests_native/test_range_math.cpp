@@ -117,14 +117,19 @@ AutoRangeInput autoIn(float vref, size_t sat, uint32_t quiet, float peak, uint32
   in.windowMs = window;
   in.floorMv = 100.0f;
   in.ceilingMv = 700.0f;
+  in.framesAtVref = 1;
   return in;
 }
 
 void testAutoRange() {
-  // A clipped row lowers Vref by 20 %, never below the floor.
-  assert(near(autoRangeNextVrefMv(autoIn(330.0f, 3, 0, 3100.0f, 9000)), 264.0f, 0.01f));
-  assert(near(autoRangeNextVrefMv(autoIn(110.0f, 1, 0, 3100.0f, 9000)), 100.0f, 0.01f));
+  // A clipped row drops Vref straight to the floor (how far past the rail is unknown).
+  assert(near(autoRangeNextVrefMv(autoIn(330.0f, 3, 0, 3100.0f, 9000)), 100.0f, 0.01f));
+  assert(near(autoRangeNextVrefMv(autoIn(700.0f, 1, 0, 3100.0f, 9000)), 100.0f, 0.01f));
   assert(near(autoRangeNextVrefMv(autoIn(100.0f, 1, 0, 3100.0f, 9000)), 100.0f, 0.01f));
+  // Nothing moves before a frame has been read at this Vref (its mask is the old one's).
+  AutoRangeInput stale = autoIn(330.0f, 3, 0, 3100.0f, 9000);
+  stale.framesAtVref = 0;
+  assert(near(autoRangeNextVrefMv(stale), 330.0f, 0.01f));
   // Nothing pressed (peak = baseline): it climbs, at most x1.25 a step, to the ceiling.
   assert(near(autoRangeNextVrefMv(autoIn(330.0f, 0, 9000, 340.0f, 9000)), 412.5f, 0.01f));
   assert(near(autoRangeNextVrefMv(autoIn(600.0f, 0, 9000, 610.0f, 9000)), 700.0f, 0.01f));
@@ -145,6 +150,40 @@ void testAutoRange() {
   assert(near(autoRangeCeilingMv(2000.0f, 100.0f), kAutoRangeMaxVrefMv, 0.01f));
   assert(autoRangeCeilingMv(2000.0f, 100.0f) < static_cast<float>(kVrefStrapRiskMv));
   assert(near(autoRangeCeilingMv(50.0f, 100.0f), 100.0f, 0.01f));
+}
+
+AutoRangeInput settleIn(float vref, size_t sat, float peak) {
+  AutoRangeInput in = autoIn(vref, sat, 0, peak, 20);  // just dropped: no quiet time, short window
+  in.settling = true;
+  return in;
+}
+
+void testAutoRangeSettle() {
+  // The bench run of 2026-12-02: at 10 kPa the peak sat at 2990 mV with Vref
+  // 229. At the floor it reads 100/229 of that; one jump puts it at the target.
+  const float peakAtFloor = 2990.0f * 100.0f / 229.0f;  // ~1306 mV
+  const float next = autoRangeNextVrefMv(settleIn(100.0f, 0, peakAtFloor));
+  assert(near(next, 229.0f * kAutoRangeSettleTargetMv / 2990.0f, 0.05f));  // ~122.5 mV
+  // Uncapped (> x1.25) and no waiting for the quiet time or the window.
+  const float big = autoRangeNextVrefMv(settleIn(100.0f, 0, 400.0f));  // light press: x4
+  assert(near(big, 400.0f, 0.01f));
+  assert(big > 100.0f * kAutoRangeMaxRaiseFactor);
+  // Never above the ceiling.
+  assert(near(autoRangeNextVrefMv(settleIn(100.0f, 0, 150.0f)), 700.0f, 0.01f));
+  // Even at the floor the peak is above the target: stay.
+  assert(near(autoRangeNextVrefMv(settleIn(100.0f, 0, 2500.0f)), 100.0f, 0.01f));
+  // Still clipping at the floor: stay at the floor.
+  assert(near(autoRangeNextVrefMv(settleIn(100.0f, 2, 3100.0f)), 100.0f, 0.01f));
+  // No peak measured yet: stay.
+  assert(near(autoRangeNextVrefMv(settleIn(100.0f, 0, 0.0f)), 100.0f, 0.01f));
+  // Not settling, the same reading only climbs the slow way (it waits first).
+  assert(near(autoRangeNextVrefMv(autoIn(100.0f, 0, 0, 400.0f, 20)), 100.0f, 0.01f));
+  // Linearity: after the jump the peak lands on the target, whatever the Vref.
+  for (float want = 120.0f; want <= 700.0f; want += 40.0f) {
+    const float atFloor = 1600.0f * 100.0f / want;  // the reading at the floor of a cell whose
+    const float v = autoRangeNextVrefMv(settleIn(100.0f, 0, atFloor));  // peak is 1600 at `want`
+    assert(near(v, want, 0.05f));
+  }
 }
 
 void testRangeTlv() {
@@ -214,6 +253,44 @@ void testRfbFitTop() {
   }
 }
 
+void testAutoRangePeakWindow() {
+  AutoRangePeakWindow w;
+  w.reset(0);
+  w.add(2900.0f, 100);  // heavy press right after Vref moved
+  assert(near(w.peakMv(), 2900.0f, 0.01f));
+  // Load gone: the press stays in view for 5-10 s, then drops out.
+  for (uint32_t t = 200; t < kAutoRangeRaiseHoldMs; t += 100) {
+    w.add(250.0f, t);
+  }
+  assert(near(w.peakMv(), 2900.0f, 0.01f));  // same bucket as the press
+  for (uint32_t t = kAutoRangeRaiseHoldMs; t < 2 * kAutoRangeRaiseHoldMs; t += 100) {
+    w.add(250.0f, t);
+  }
+  assert(near(w.peakMv(), 2900.0f, 0.01f));  // previous bucket still holds the press
+  for (uint32_t t = 2 * kAutoRangeRaiseHoldMs; t < 2 * kAutoRangeRaiseHoldMs + 1000; t += 100) {
+    w.add(250.0f, t);
+  }
+  assert(near(w.peakMv(), 250.0f, 0.01f));   // the press is gone after at most 10 s
+  // With the rolled peak, auto range climbs again (before the fix it held at
+  // 183 mV forever: the bench run of 2026-12-02).
+  const float next = autoRangeNextVrefMv(autoIn(183.0f, 0, 20000, w.peakMv(), 20000));
+  assert(near(next, 183.0f * kAutoRangeMaxRaiseFactor, 0.01f));
+  // A gap of more than two buckets forgets everything older.
+  w.add(1000.0f, 20000);
+  w.add(100.0f, 20000 + 2 * kAutoRangeRaiseHoldMs + 1);
+  assert(near(w.peakMv(), 100.0f, 0.01f));
+  // reset() (Vref moved) clears both buckets.
+  w.add(3000.0f, 40000);
+  w.reset(40001);
+  assert(w.peakMv() == 0.0f);
+  // millis() wrap-around: unsigned age still rolls.
+  w.reset(0xFFFFF000u);
+  w.add(2000.0f, 0xFFFFF100u);
+  w.add(300.0f, 0xFFFFF000u + kAutoRangeRaiseHoldMs);        // wrapped past 0
+  w.add(300.0f, 0xFFFFF000u + 2 * kAutoRangeRaiseHoldMs);
+  assert(near(w.peakMv(), 300.0f, 0.01f));
+}
+
 int main() {
   testRfbFromCalibration();
   testConductance();
@@ -222,9 +299,11 @@ int main() {
   testOffsets();
   testSaturation();
   testAutoRange();
+  testAutoRangeSettle();
   testRangeTlv();
   testReadingMean();
   testAutoRangeStaleFrames();
+  testAutoRangePeakWindow();
   testRfbFitTop();
   std::cout << "range math tests passed\n";
   return 0;

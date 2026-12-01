@@ -50,6 +50,9 @@ class RangeCompensator {
 
   void setVrefMv(float mv);
   float vrefMv() const { return vrefMv_; }
+  // Before a scan: wait out the Vref filter if Vref changed under 1 ms ago
+  // (kVrefSettleUs), so no column is read on a reference still moving.
+  void waitVrefSettled();
 
   // Measured Rfb, ADC offset and status per row (Rfb 0 = unknown). Persisted.
   void setRfbTable(const float* ohm, const float* offsetMv, const RfbRowStatus* status, size_t rows);
@@ -97,10 +100,16 @@ class RangeCompensator {
   uint32_t lastFrameMs_ = 0;
   uint32_t lastAutoStepMs_ = 0;
   uint32_t autoSteps_ = 0;
-  // Highest measured-row reading since Vref last moved (auto range's raise).
+  // Highest measured-row reading of this frame, and of the last 5-10 s (auto
+  // range's raise); windowStartMs_ = when Vref last moved.
   float framePeakMv_ = 0.0f;
-  float windowPeakMv_ = 0.0f;
+  AutoRangePeakWindow peakWindow_;
   uint32_t windowStartMs_ = 0;
+  uint32_t framesAtVref_ = 0;      // frames scanned since Vref last moved
+  bool settling_ = false;          // dropped to the floor, jump back pending
+  uint32_t settleUntilMs_ = 0;
+  bool vrefMoving_ = false;        // changed, kVrefSettleUs not yet waited out
+  uint32_t vrefChangedUs_ = 0;
   float autoCeilingMv_ = kAutoRangeMaxVrefMv;
   float frameVrefMv_ = 330.0f;
 };

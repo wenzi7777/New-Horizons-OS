@@ -1004,7 +1004,9 @@ void registerRuntimeTasks() {
   scheduler.registerTask("imu", &taskImu, false);
   scheduler.registerTask("magnetometer", &taskMagnetometer, false);
 #if NHOS_BOARD_HAS_DAC_VREF
-  scheduler.registerTask("range", &taskRange, false, 100000);
+  // 2 ms: a clip is answered before the next frame (auto range acts at most
+  // once per frame scanned at the current Vref, see autoRangeNextVrefMv).
+  scheduler.registerTask("range", &taskRange, false, 2000);
 #endif
   scheduler.registerTask("scan_stream", &scanAndStreamIfDue, false);
   scheduler.registerTask("stream_queue", &sendQueuedPacketIfAny, false);
