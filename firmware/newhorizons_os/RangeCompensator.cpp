@@ -1,6 +1,7 @@
 #include "RangeCompensator.h"
 
 #include <Preferences.h>
+#include <cstring>
 
 #include "BoardConfig.h"
 #include "JsonUtils.h"
@@ -18,6 +19,22 @@ constexpr const char* kLegacyRefRfbKey = "rng_ref_rfb";
 constexpr const char* kLeakKey = "rng_leak";
 constexpr const char* kRfbKey = "rfb_tbl";
 constexpr const char* kRfbStatusKey = "rfb_st";
+// The per-Vref calibration table (v2.6). A blob of another size (another
+// version or board) is ignored: the device is then uncalibrated.
+constexpr const char* kCalTableKey = "rng_ctbl";
+struct CalTableBlob {
+  uint8_t version;
+  uint8_t points;
+  uint8_t rows;
+  uint8_t reserved;
+  uint32_t rowMask;
+  float pointsMv[kCalTableMaxPoints];
+  float off[kRows][kCalTableMaxPoints];
+  float on[kRows][kCalTableMaxPoints];
+};
+constexpr uint8_t kCalTableVersion = 1;
+// One staging copy for load and save (about 1.1 KB; kept off the task stacks).
+CalTableBlob gCalBlob;
 constexpr uint32_t kAutoStepMinMs = 400;
 static_assert(kRows <= 32, "the saturation mask is one bit per row");
 }  // namespace
@@ -74,8 +91,27 @@ void RangeCompensator::begin(Storage& storage) {
     }
     status_[i] = status;
   }
-  // Conductance needs a measured Rfb; a table lost since leaves the device in raw.
-  if (mode_ != RangeMode::Raw && rfbKnownRows() == 0) {
+  // The calibration table. Must ascend, rows within the board.
+  CalTableBlob& blob = gCalBlob;
+  if (prefs.getBytesLength(kCalTableKey) == sizeof(blob) &&
+      prefs.getBytes(kCalTableKey, &blob, sizeof(blob)) == sizeof(blob) && blob.version == kCalTableVersion &&
+      blob.points >= 1 && blob.points <= kCalTableMaxPoints && blob.rows == kRows) {
+    bool ascending = true;
+    for (size_t i = 1; i < blob.points; ++i) {
+      ascending = ascending && blob.pointsMv[i] > blob.pointsMv[i - 1];
+    }
+    if (ascending) {
+      calPoints_ = blob.points;
+      calRowMask_ = blob.rowMask & ((kRows >= 32) ? 0xFFFFFFFFUL : ((1UL << kRows) - 1));
+      memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
+      memcpy(calOff_, blob.off, sizeof(calOff_));
+      memcpy(calOn_, blob.on, sizeof(calOn_));
+    }
+  }
+  // Conductance needs the calibration table. Without one -- never measured, or
+  // measured by firmware before v2.6 (Rfb and a single offset only, which read
+  // tens of percent off at low Vref) -- the device starts in raw.
+  if (mode_ != RangeMode::Raw && !calibrated()) {
     mode_ = RangeMode::Raw;
     saveSettings();
   }
@@ -139,6 +175,7 @@ void RangeCompensator::waitVrefSettled() {
 
 void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, const RfbRowStatus* status,
                                    size_t rows) {
+  dropCalTable();  // measured with the old Rfb: setCalTable follows when there is a new one
   float table[2 * kRows] = {0};
   uint8_t statuses[kRows] = {0};
   for (size_t i = 0; i < kRows; ++i) {
@@ -160,7 +197,56 @@ void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, cons
   resetWindow(millis());
 }
 
+void RangeCompensator::dropCalTable() {
+  calPoints_ = 0;
+  calRowMask_ = 0;
+  if (storage_ != nullptr && storage_->prefs().isKey(kCalTableKey)) {
+    storage_->prefs().remove(kCalTableKey);
+  }
+}
+
+void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
+                                   const float* const* offMv, const float* const* onMv,
+                                   const bool* rowValid, size_t rows) {
+  dropCalTable();
+  if (pointsMv == nullptr || offMv == nullptr || onMv == nullptr || points == 0 || points > kCalTableMaxPoints) {
+    return;
+  }
+  for (size_t i = 0; i < points; ++i) {
+    if (offMv[i] == nullptr || onMv[i] == nullptr || (i > 0 && !(pointsMv[i] > pointsMv[i - 1]))) {
+      return;
+    }
+  }
+  CalTableBlob& blob = gCalBlob;
+  memset(&blob, 0, sizeof(blob));
+  blob.version = kCalTableVersion;
+  blob.points = static_cast<uint8_t>(points);
+  blob.rows = static_cast<uint8_t>(kRows);
+  for (size_t i = 0; i < points; ++i) {
+    blob.pointsMv[i] = pointsMv[i];
+  }
+  for (size_t r = 0; r < kRows && r < rows; ++r) {
+    if (rowValid == nullptr || !rowValid[r]) {
+      continue;
+    }
+    for (size_t i = 0; i < points; ++i) {
+      blob.off[r][i] = offMv[i][r];
+      blob.on[r][i] = onMv[i][r];
+    }
+    blob.rowMask |= (1UL << r);
+  }
+  calPoints_ = blob.points;
+  calRowMask_ = blob.rowMask;
+  memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
+  memcpy(calOff_, blob.off, sizeof(calOff_));
+  memcpy(calOn_, blob.on, sizeof(calOn_));
+  if (storage_ != nullptr && calRowMask_ != 0) {
+    storage_->prefs().putBytes(kCalTableKey, &blob, sizeof(blob));
+  }
+}
+
 void RangeCompensator::clearRfb() {
+  dropCalTable();
   for (size_t i = 0; i < kRows; ++i) {
     rfb_[i] = 0.0f;
     offset_[i] = 0.0f;
@@ -206,11 +292,16 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
     leakV13_[row] = rawMv;
     leakValid_[row] = true;
   } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
-    rawMv -= leakMv(leakV13_[row], vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
+    rawMv -= (calRowMask_ & (1UL << row)) != 0
+                 ? leakFromTableMv(leakV13_[row], vrefMv_, calPointsMv_, calOff_[row], calOn_[row], calPoints_)
+                 : leakMv(leakV13_[row], vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
   }
   if (mode_ != RangeMode::Raw) {
-    // A row without Rfb has no conductance to report: 0.
-    return conductanceUs(rawMv, vrefMv_, rfb, offset_[row]);
+    // A row without a calibration table has no conductance to report: 0.
+    if ((calRowMask_ & (1UL << row)) == 0) {
+      return 0.0f;
+    }
+    return conductanceFromTableUs(rawMv, vrefMv_, calPointsMv_, calOff_[row], calOn_[row], calPoints_);
   }
   return rawMv;
 }
@@ -236,7 +327,7 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   // Follow whoever else moved Vref (set_vref, a lowered ceiling).
   setVrefMv(static_cast<float>(vref.vrefMv()));
   autoCeilingMv_ = autoRangeCeilingMv(static_cast<float>(vref.limitMv()), static_cast<float>(kVrefMinMv));
-  if (mode_ != RangeMode::Auto || rfbKnownRows() == 0) {
+  if (mode_ != RangeMode::Auto || !calibrated()) {
     settling_ = false;
     return;
   }
@@ -261,6 +352,7 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   in.windowPeakMv = peakWindow_.peakMv();
   in.windowMs = nowMs - windowStartMs_;
   in.floorMv = static_cast<float>(kVrefMinMv);
+  in.softFloorMv = kAutoRangeSoftFloorMv;
   in.ceilingMv = autoCeilingMv_;
   in.framesAtVref = framesAtVref_;
   in.settling = settling_;
@@ -311,6 +403,10 @@ String RangeCompensator::statusJson() const {
   jsonUnsignedField(out, "vref_mv", static_cast<uint32_t>(vrefMv_ + 0.5f), first);
   jsonUnsignedField(out, "auto_ceiling_mv", static_cast<uint32_t>(autoCeilingMv_ + 0.5f), first);
   jsonUnsignedField(out, "rfb_known_rows", rfbKnownRows(), first);
+  // Rows with a calibration table: conductance and auto range need at least one.
+  jsonUnsignedField(out, "cal_table_rows", calTableRows(), first);
+  jsonUnsignedField(out, "cal_table_points", calPoints_, first);
+  jsonBoolField(out, "calibration_required", !calibrated(), first);
   String table = "[";
   String offsets = "[";
   String statuses = "[";

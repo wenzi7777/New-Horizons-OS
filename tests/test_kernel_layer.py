@@ -90,8 +90,9 @@ class WatchdogTests(unittest.TestCase):
         ota = read("OtaManager.cpp")
         wifi = read("WifiManager.cpp")
 
-        # durationMs is operator-supplied and never clamped.
-        self.assertEqual(scanner.count("watchdogFeed()"), 2)
+        # durationMs is operator-supplied and never clamped (the two captures);
+        # readScannedRows feeds once per frame (rfb_measure, up to 64 frames a point).
+        self.assertEqual(scanner.count("watchdogFeed()"), 3)
         self.assertIn("watchdogFeed();", ota)
         self.assertIn("watchdogFeed();", wifi)
 

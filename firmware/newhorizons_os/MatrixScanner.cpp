@@ -114,6 +114,49 @@ bool MatrixScanner::readIdleRows(float* outMv, bool* rowOk, size_t rows, uint8_t
   return true;
 }
 
+bool MatrixScanner::readScannedRows(float* outMv, bool* rowOk, size_t rows, uint8_t frames) {
+  const size_t totalPoints = rowCount_ * colCount_;
+  if (!outMv || !rowOk || rows == 0 || rows > rowCount_ || frames == 0 || totalPoints == 0 ||
+      totalPoints > kMaxSensors || colCount_ > kCols) {
+    return false;
+  }
+  // Column-major, as the scan indexes cells: sums, and good reads per cell.
+  for (size_t i = 0; i < totalPoints; ++i) {
+    captureTotalsScratch_[i] = 0.0f;
+    captureSampleScratch_[i] = 0.0f;
+  }
+  for (uint8_t f = 0; f < frames; ++f) {
+    for (size_t c = 0; c < colCount_; ++c) {
+      digitalWrite(cols_[c], LOW);
+      delayMicroseconds(settleUs_);
+      for (size_t r = 0; r < rows; ++r) {
+        bool good = true;
+        const float mv = readCellMv(r, kMaxSensors, &good);  // no last-value hold
+        if (good) {
+          captureTotalsScratch_[c * rowCount_ + r] += mv;
+          captureSampleScratch_[c * rowCount_ + r] += 1.0f;
+        }
+      }
+      digitalWrite(cols_[c], HIGH);
+    }
+    watchdogFeed();
+  }
+  setAllColsInactive();
+  for (size_t r = 0; r < rows; ++r) {
+    float values[kCols];
+    size_t n = 0;
+    for (size_t c = 0; c < colCount_; ++c) {
+      const float count = captureSampleScratch_[c * rowCount_ + r];
+      if (count > 0.0f) {
+        values[n++] = captureTotalsScratch_[c * rowCount_ + r] / count;
+      }
+    }
+    rowOk[r] = n > 0;
+    outMv[r] = n > 0 ? calibration_curve::medianInPlace(values, n) : 0.0f;
+  }
+  return true;
+}
+
 // One row's reading for the column currently driven, in mV. cellIndex is the
 // column-major sensor index, for holding the last value over a failed read.
 float MatrixScanner::readCellMv(size_t rowIndex, uint16_t cellIndex, bool* ok) {

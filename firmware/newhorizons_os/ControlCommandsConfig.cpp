@@ -981,8 +981,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
     } else {
       return error(cmd, "range_mode_invalid");
     }
-    if (next != RangeMode::Raw && range_->rfbKnownRows() == 0) {
-      return error(cmd, "range_rfb_required");
+    if (next != RangeMode::Raw && !range_->calibrated()) {
+      // No calibration table (never measured, or only by firmware before v2.6):
+      // conductance would be tens of percent off at low Vref. Run rfb_measure.
+      return error(cmd, "calibration_required");
     }
     const bool leavingAuto = range_->mode() == RangeMode::Auto && next != RangeMode::Auto;
     const bool unitChanges = (range_->mode() == RangeMode::Raw) != (next == RangeMode::Raw);
@@ -1011,11 +1013,13 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
 // One Vref is not accurate enough: the ESP32 ADC is several mV off at this end
 // (ADC1 and ADC2 differently), which is 2-3 % of the 330 mV baseline. So the
 // first pass at the current Vref only finds out how big each Rfb is; the answer
-// comes from six Vref points from 100 mV up to where the largest Rfb stays off
+// comes from a grid of Vref points (rfb_measure below) from 100 mV up to where the largest Rfb stays off
 // the rail (about 2.6 V out); the slopes of the readings against Vref cancel the
 // offset and the gain, and the fit averages out the ADC's scatter. The span must
 // start low: the ADC's error is not constant over its range, and a fit over the
-// top of it alone came out 1.5 % high and disagreed between ADC1 and ADC2. The row's offset is kept for the range modes. Sensors may stay
+// top of it alone came out 1.5 % high and disagreed between ADC1 and ADC2. Every
+// point's off / on readings are also kept as the row's calibration table, which
+// conductance output is computed from (RangeMath conductanceFromTableUs). Sensors may stay
 // connected: a released column draws nothing, apart from column 13's 100k.
 namespace {
 struct RfbPass {
@@ -1053,7 +1057,7 @@ static bool measureRfbPass(VrefManager& vref, MatrixScanner& scanner, size_t row
     return false;
   }
   delay(30);
-  if (!scanner.readIdleRows(pass.off, pass.offOk, rows, samples)) {
+  if (!scanner.readScannedRows(pass.off, pass.offOk, rows, samples)) {
     failure = "rfb_measure_failed";
     return false;
   }
@@ -1061,7 +1065,7 @@ static bool measureRfbPass(VrefManager& vref, MatrixScanner& scanner, size_t row
     return false;
   }
   delay(40);
-  const bool read = scanner.readIdleRows(pass.on, pass.onOk, rows, samples);
+  const bool read = scanner.readScannedRows(pass.on, pass.onOk, rows, samples);
   const char* switchFailure = "";
   const bool switchedOff = vref.setCalibration(false, switchFailure);
   if (!read) {
@@ -1120,27 +1124,38 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     }
   }
 
-  // The fit: kFitPoints Vref values, the largest as high as the biggest Rfb allows.
-  constexpr size_t kFitPoints = 6;
-  static const float kFitFractions[kFitPoints] = {0.0f, 0.07f, 0.143f, 0.329f, 0.571f, 1.0f};
+  // The fit and the calibration table: a fixed grid of Vref points, denser at
+  // the low end where the ADC's and the DAC's errors change fastest, up to as
+  // high as the biggest Rfb allows (that top itself is the last point when it
+  // falls between the grid's). The same off / on readings give the Rfb fit and,
+  // kept per point, the table conductance is computed from.
+  static const int kGridMv[] = {100, 125, 150, 200, 250, 330, 450, 550, 700};
+  constexpr size_t kGridPoints = sizeof(kGridMv) / sizeof(kGridMv[0]);
+  static_assert(kGridPoints < kCalTableMaxPoints, "room for the top point");
   float rfb[kRows] = {0};
   float offset[kRows] = {0};
   RfbRowStatus rowStatus[kRows] = {};
-  RfbPass pass[kFitPoints];
-  float pointMv[kFitPoints] = {0};
+  static RfbPass pass[kCalTableMaxPoints];
+  float pointMv[kCalTableMaxPoints] = {0};
+  size_t fitPoints = 0;
   bool fitted_points = false;
   if (good && biggest > 0.0f) {
     // Never at or above the GPIO45 strap risk, whatever limit the operator set.
     const float top = rfbFitTopMv(biggest, static_cast<float>(vref_->limitMv()),
                                   static_cast<float>(kRfbFitMaxVrefMv));
     const int highMv = static_cast<int>(top);
-    const int lowMv = static_cast<int>(kVrefMinMv);
-    if (highMv - lowMv >= 100) {
+    if (highMv - static_cast<int>(kVrefMinMv) >= 100) {
+      for (size_t i = 0; i < kGridPoints && kGridMv[i] <= highMv; ++i) {
+        pointMv[fitPoints++] = static_cast<float>(kGridMv[i]);
+      }
+      if (highMv - static_cast<int>(pointMv[fitPoints - 1]) >= 25) {
+        pointMv[fitPoints++] = static_cast<float>(highMv);
+      }
       fitted_points = true;
-      for (size_t i = 0; i < kFitPoints && good; ++i) {
-        const int mv = lowMv + static_cast<int>((highMv - lowMv) * kFitFractions[i] + 0.5f);
-        pointMv[i] = static_cast<float>(mv);
-        good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples), mv, pass[i], failure);
+      for (size_t i = 0; i < fitPoints && good; ++i) {
+        pass[i] = RfbPass();
+        good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples),
+                              static_cast<int>(pointMv[i]), pass[i], failure);
       }
     }
   }
@@ -1155,24 +1170,41 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     }
     return error(cmd, failure);
   }
+  // USB power (the charger's VIN good) shifts the idle and 10k readings by
+  // 1-5 mV against running on the battery (A6DC, 2026-12-05): a table measured
+  // so reads small signals off by several percent once unplugged. Measured
+  // anyway; the warning tells the user to unplug and measure again.
+  const bool onUsbPower = power_ != nullptr && power_->chargerDetected();
+  if (onUsbPower) {
+    warnings += String(warnings.isEmpty() ? "" : ",") + "\"usb_power_connected\"";
+  }
 
   String rowsJson = "[";
   size_t failedRows = 0;
   size_t fitted = 0;
+  const float* tableOff[kCalTableMaxPoints] = {};  // point-major: tableOff[point][row]
+  const float* tableOn[kCalTableMaxPoints] = {};
+  for (size_t i = 0; i < fitPoints; ++i) {
+    tableOff[i] = pass[i].off;
+    tableOn[i] = pass[i].on;
+  }
+  bool tableRow[kRows] = {false};
   for (size_t r = 0; r < rows; ++r) {
     float result = 0.0f;
     float rowOffset = 0.0f;
     bool fitReadsOk = fitted_points;
-    for (size_t i = 0; fitted_points && i < kFitPoints; ++i) {
+    for (size_t i = 0; fitted_points && i < fitPoints; ++i) {
       fitReadsOk = fitReadsOk && pass[i].rowOk(r);
     }
     if (fitReadsOk && coarse[r] > 0.0f) {
-      float offs[kFitPoints], ons[kFitPoints];
-      for (size_t i = 0; i < kFitPoints; ++i) {
+      float offs[kCalTableMaxPoints], ons[kCalTableMaxPoints];
+      for (size_t i = 0; i < fitPoints; ++i) {
         offs[i] = pass[i].off[r];
         ons[i] = pass[i].on[r];
       }
-      result = rfbFromPoints(pointMv, offs, ons, kFitPoints, &rowOffset);
+      result = rfbFromPoints(pointMv, offs, ons, fitPoints, &rowOffset);
+      // The table is kept only for a fitted row that stays off the rail at every point.
+      tableRow[r] = result > 0.0f;
     }
     // A row the two points cannot resolve keeps the single-point value rather
     // than none; the method field says which it is.
@@ -1212,8 +1244,9 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   }
   rowsJson += "]";
   range_->setRfbTable(rfb, offset, rowStatus, rows);
-  if (range_->mode() != RangeMode::Raw && range_->rfbKnownRows() == 0) {
-    // Nothing measured any more: conductance has nothing to stand on.
+  range_->setCalTable(pointMv, fitted_points ? fitPoints : 0, tableOff, tableOn, tableRow, rows);
+  if (range_->mode() != RangeMode::Raw && !range_->calibrated()) {
+    // Nothing calibrated any more: conductance has nothing to stand on.
     const bool wasAuto = range_->mode() == RangeMode::Auto;
     range_->setMode(RangeMode::Raw);
     if (wasAuto) {
@@ -1227,16 +1260,35 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   range_->setVrefMv(static_cast<float>(vref_->vrefMv()));
   String data = "{\"vref_mv\":" + String(firstVref) + ",\"fitted_rows\":" + String(static_cast<unsigned>(fitted));
   data += ",\"points_mv\":[";
-  for (size_t i = 0; fitted_points && i < kFitPoints; ++i) {
+  for (size_t i = 0; fitted_points && i < fitPoints; ++i) {
     data += (i ? "," : "") + String(static_cast<int>(pointMv[i]));
   }
   data += "]";
+  data += ",\"table_points\":" + String(static_cast<unsigned>(range_->calTablePoints()));
+  data += ",\"table_rows\":" + String(static_cast<unsigned>(range_->calTableRows()));
   data += ",\"failed_rows\":" + String(static_cast<unsigned>(failedRows));
+  data += ",\"usb_power\":" + String(onUsbPower ? "true" : "false");
   if (failedRows > 0) {
     warnings += String(warnings.isEmpty() ? "" : ",") + "\"adc_read_failed_rows\"";
   }
   if (!warnings.isEmpty()) {
     data += ",\"warnings\":[" + warnings + "]";
+  }
+  // "table": true also returns every point's off / on reading per row (the
+  // calibration table as stored; rows x points x 2, about 2.5 KB at 14 x 9).
+  if (extractBool(request, "table", false) && fitted_points) {
+    String off = "[", on = "[";
+    for (size_t r = 0; r < rows; ++r) {
+      off += r ? ",[" : "[";
+      on += r ? ",[" : "[";
+      for (size_t i = 0; i < fitPoints; ++i) {
+        off += (i ? "," : "") + String(pass[i].off[r], 2);
+        on += (i ? "," : "") + String(pass[i].on[r], 2);
+      }
+      off += "]";
+      on += "]";
+    }
+    data += ",\"table\":{\"off_mv\":" + off + "],\"on_mv\":" + on + "]}";
   }
   data += ",\"rows\":" + rowsJson + ",\"range\":" + range_->statusJson() + "}";
   return ok(cmd, "rfb_measured", data);

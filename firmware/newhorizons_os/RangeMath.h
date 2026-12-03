@@ -38,6 +38,37 @@ float rfbFromCalibration(float calOnMv, float vrefMv);
 // signal (0); a row with no measured Rfb has no conductance either (0).
 float conductanceUs(float voutMv, float vrefMv, float rfbOhm, float offsetMv = 0.0f);
 
+// Conductance from the row's calibration table (what conductance output uses).
+// conductanceUs() above trusts the DAC to put out exactly the Vref it was set
+// to and the ADC to read Vref + one constant offset; neither holds closely
+// enough at low Vref, where a cell's signal is only tens of mV (2026-12-03/04,
+// two v2.0.F boards: 197k at 100 mV read -40 %). rfb_measure therefore keeps,
+// for each of its Vref points, the row's reading with the calibration network
+// off (B: nothing pressed) and on (C: exactly 10k pressed). At any Vref, B and
+// C are interpolated linearly between the points (the end segment extended
+// past either end), and
+//   G = (Vout - B) / (C - B) x 1 / 10k
+// cancels the DAC's error, the ADC's gain and the offset at that Vref (to
+// within +-6 % from 150 mV up on both boards, 4.7k-197k). Readings at or below
+// B are no signal (0); a table with no usable span (C - B under
+// kCalTableMinSpanMv) gives 0 as well. pointsMv must ascend.
+static constexpr size_t kCalTableMaxPoints = 10;
+static constexpr float kCalTableMinSpanMv = 5.0f;
+float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, const float* offMv,
+                             const float* onMv, size_t count);
+// leakMv() in the table's terms: column 13's reading v13Mv against B, not
+// against Vref + one offset. That offset is a mean over Vref; where the row's
+// real idle reading sits a few mV above it (A6DC row 2 at 330-450 mV) the old
+// formula took the difference for a ~2 MOhm sensor on column 13 and took
+// 2-4 mV off every cell of the row (-8 % on 98k at 450 mV, 2026-12-05).
+// Readings within kLeakDeadbandMv of B are noise, not a sensor.
+static constexpr float kLeakDeadbandMv = 1.0f;
+float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const float* offMv, const float* onMv,
+                      size_t count, float leakOhm = kLeakResistorOhm);
+// B and C at vrefMv (the interpolation above); false without a usable table.
+bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const float* onMv, size_t count,
+                float& offOut, float& onOut);
+
 // How much the idle column 13 adds to a row's Vout while another column is
 // scanned: its sensor Rs13 in series with the 100k pull-down.
 //   Rs13 = Rfb * Vref / (V13 - Vref)
@@ -61,8 +92,13 @@ inline bool isSaturatedMv(float voutMv) { return voutMv >= kSaturationMv; }
 
 // Auto range: one step of the Vref chooser (v2.0.F, conductance output).
 // Nothing moves until a frame has been read at the current Vref. Then:
-//   - a measured row clipped in that frame: straight to the floor ("drop"). How
-//     far past the rail it went is unknown, so one step clears every row;
+//   - a measured row clipped in that frame: straight down ("drop"), to the soft
+//     floor (kAutoRangeSoftFloorMv) first and to the floor only if a row still
+//     clips there. How far past the rail it went is unknown, so one step clears
+//     every row it can. Below 150 mV a light press's signal is a few mV and its
+//     conductance is off by 10-40 % even with the calibration table, while a
+//     day of pressing on the bench (2026-12-02) never settled below ~174 mV:
+//     the soft floor keeps every other cell readable at no cost in practice;
 //   - settling (just dropped, see kAutoRangeSettleMs): the frame at the floor
 //     measured every row, and Vout - Vref scales exactly with Vref, so one jump
 //     puts the peak at kAutoRangeSettleTargetMv: no x1.25 cap, no waiting. A
@@ -90,6 +126,7 @@ static constexpr uint32_t kVrefSettleUs = 1000;
 // Auto range's own ceiling, whatever limit the operator set: kept below the
 // GPIO45 strap risk (about 0.8 V), the same top rfb_measure fits up to.
 static constexpr float kAutoRangeMaxVrefMv = 750.0f;
+static constexpr float kAutoRangeSoftFloorMv = 150.0f;
 
 struct AutoRangeInput {
   float currentVrefMv = 0.0f;
@@ -98,6 +135,7 @@ struct AutoRangeInput {
   float windowPeakMv = 0.0f; // highest measured-row reading lately (AutoRangePeakWindow)
   uint32_t windowMs = 0;     // how long that window has run
   float floorMv = 0.0f;
+  float softFloorMv = 0.0f;  // the first drop's target (0 or below floorMv: floorMv)
   float ceilingMv = 0.0f;
   uint32_t framesAtVref = 0; // frames read since Vref last moved
   bool settling = false;     // dropped lately and not yet jumped back

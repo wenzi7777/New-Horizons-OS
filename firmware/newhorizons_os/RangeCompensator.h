@@ -61,6 +61,20 @@ class RangeCompensator {
   float offsetMv(size_t row) const { return row < kRows ? offset_[row] : 0.0f; }
   size_t rfbKnownRows() const;
 
+  // rfb_measure's per-Vref table (RangeMath conductanceFromTableUs): the Vref
+  // points, and per row the reading with the calibration network off and on at
+  // each. Conductance output uses it and nothing else: a row without a table
+  // reads 0, and with no row calibrated the range modes are unavailable
+  // (set_range: calibration_required; at boot the device falls back to raw).
+  // setRfbTable / clearRfb drop it, so a table never outlives its measurement.
+  // offMv / onMv point-major: offMv[point][row]. rowValid[r] false (or
+  // r >= rows): no table for that row. Persisted.
+  void setCalTable(const float* pointsMv, size_t points, const float* const* offMv,
+                   const float* const* onMv, const bool* rowValid, size_t rows);
+  size_t calTableRows() const { return static_cast<size_t>(__builtin_popcount(calRowMask_)); }
+  size_t calTablePoints() const { return calPoints_; }
+  bool calibrated() const { return calTableRows() > 0; }
+
   // The scan path. One pass over a frame is bracketed by beginFrame/endFrame.
   // process() returns what goes on the wire (mV or µS); adcMv, when given,
   // receives the ADC reading as read (before leak compensation).
@@ -78,6 +92,7 @@ class RangeCompensator {
 
  private:
   void saveSettings();
+  void dropCalTable();
   void resetWindow(uint32_t nowMs);
 
   Storage* storage_ = nullptr;
@@ -89,6 +104,11 @@ class RangeCompensator {
   float rfb_[kRows] = {0};
   float offset_[kRows] = {0};
   RfbRowStatus status_[kRows] = {};
+  float calPointsMv_[kCalTableMaxPoints] = {0};
+  uint8_t calPoints_ = 0;
+  uint32_t calRowMask_ = 0;
+  float calOff_[kRows][kCalTableMaxPoints] = {};
+  float calOn_[kRows][kCalTableMaxPoints] = {};
   float leakV13_[kRows] = {0};
   bool leakValid_[kRows] = {false};
 

@@ -291,6 +291,86 @@ void testAutoRangePeakWindow() {
   assert(near(w.peakMv(), 300.0f, 0.01f));
 }
 
+void testCalTable() {
+  // Ideal front end: B = V, C = 3V (Rfb 20k): G = (Vout - V) / 2V x 100 uS.
+  const float pts[3] = {100.0f, 300.0f, 700.0f};
+  const float off[3] = {100.0f, 300.0f, 700.0f};
+  const float on[3] = {300.0f, 900.0f, 2100.0f};
+  assert(near(conductanceFromTableUs(900.0f, 300.0f, pts, off, on, 3), 100.0f, 0.01f));  // on a point
+  assert(near(conductanceFromTableUs(400.0f, 200.0f, pts, off, on, 3), 50.0f, 0.01f));   // between
+  assert(near(conductanceFromTableUs(2400.0f, 800.0f, pts, off, on, 3), 100.0f, 0.01f)); // past the top
+  assert(near(conductanceFromTableUs(240.0f, 80.0f, pts, off, on, 3), 100.0f, 0.01f));   // below the bottom
+  assert(conductanceFromTableUs(300.0f, 300.0f, pts, off, on, 3) == 0.0f);  // at B: no signal
+  assert(conductanceFromTableUs(250.0f, 300.0f, pts, off, on, 3) == 0.0f);  // below B
+  float b = 0.0f, c = 0.0f;
+  assert(calTableAt(200.0f, pts, off, on, 3, b, c) && near(b, 200.0f, 0.01f) && near(c, 600.0f, 0.01f));
+  // One point: used as it is. None, or no span (no Rfb on the row): nothing.
+  assert(near(conductanceFromTableUs(900.0f, 300.0f, pts + 1, off + 1, on + 1, 1), 100.0f, 0.01f));
+  assert(conductanceFromTableUs(900.0f, 300.0f, pts, off, on, 0) == 0.0f);
+  assert(conductanceFromTableUs(900.0f, 300.0f, pts, off, off, 3) == 0.0f);
+  assert(conductanceFromTableUs(900.0f, 300.0f, nullptr, off, on, 3) == 0.0f);
+
+  // Measured, A6DC row 2 (Rfb 19.8k, 2026-12-04): B / C from the calibration
+  // network, and a precision resistor's reading at each Vref. The old single-
+  // offset formula read 197k 40 % low at 100 mV and 11 % low at 150 mV.
+  const float v[7] = {100, 150, 250, 330, 450, 550, 700};
+  const float mb[7] = {88.0f, 138.3f, 241.4f, 323.9f, 446.0f, 541.5f, 689.2f};
+  const float mc[7] = {291.8f, 442.0f, 732.3f, 966.2f, 1329.8f, 1630.7f, 2081.2f};
+  struct Cell { float ohm; float vout[7]; };
+  const Cell cells[3] = {
+      {22078.0f, {179.5f, 274.2f, 465.4f, 614.9f, 835.4f, 1024.1f, 1309.5f}},
+      {98470.0f, {106.9f, 170.8f, 292.8f, 389.6f, 532.4f, 651.5f, 823.9f}},
+      {196950.0f, {96.3f, 154.2f, 266.2f, 355.3f, 488.0f, 596.0f, 756.9f}},
+  };
+  for (const Cell& cell : cells) {
+    const float want = 1.0e6f / cell.ohm;
+    for (size_t i = 1; i < 7; ++i) {  // from 150 mV up (auto range's soft floor)
+      const float g = conductanceFromTableUs(cell.vout[i], v[i], v, mb, mc, 7);
+      assert(std::fabs(g / want - 1.0f) <= 0.07f);
+    }
+  }
+}
+
+void testLeakFromTable() {
+  // Ideal table, Rfb 20k: B = V, C = 3V. Column 13 at 50 kOhm (20 uS) reads
+  // V + 0.4 V at 1 V... use 330 mV: signal 132 mV; in series with 100k -> 150k.
+  const float pts[2] = {100.0f, 700.0f};
+  const float off[2] = {100.0f, 700.0f};
+  const float on[2] = {300.0f, 2100.0f};
+  const float want = 330.0f * 20000.0f / 150000.0f;  // Vref Rfb / (Rs13 + 100k)
+  assert(near(leakFromTableMv(330.0f + 132.0f, 330.0f, pts, off, on, 2), want, 0.05f));
+  assert(near(leakMv(330.0f + 132.0f, 330.0f, 20000.0f), want, 0.05f));  // agrees with the old one
+  // Column 13 idle, reading at B or within the deadband: nothing.
+  assert(leakFromTableMv(330.0f, 330.0f, pts, off, on, 2) == 0.0f);
+  assert(leakFromTableMv(330.9f, 330.0f, pts, off, on, 2) == 0.0f);
+  // A6DC row 2 at 450 mV: idle reads 445.7 mV, 4.2 mV above Vref + the mean
+  // offset (-8.5). The old formula subtracts ~4 mV; the table one nothing.
+  const float v[2] = {330.0f, 450.0f};
+  const float mb[2] = {323.5f, 445.7f};
+  const float mc[2] = {965.8f, 1328.8f};
+  assert(leakMv(445.7f, 450.0f, 19700.0f, kLeakResistorOhm, -8.5f) > 3.0f);
+  assert(leakFromTableMv(445.7f, 450.0f, v, mb, mc, 2) == 0.0f);
+}
+
+void testAutoRangeSoftFloor() {
+  // A clip drops to the soft floor first, and to the floor only from there.
+  AutoRangeInput in = autoIn(330.0f, 2, 0, 3100.0f, 9000);
+  in.softFloorMv = kAutoRangeSoftFloorMv;
+  assert(near(autoRangeNextVrefMv(in), 150.0f, 0.01f));
+  in.currentVrefMv = 700.0f;
+  assert(near(autoRangeNextVrefMv(in), 150.0f, 0.01f));
+  in.currentVrefMv = 150.0f;  // still clipping at the soft floor
+  assert(near(autoRangeNextVrefMv(in), 100.0f, 0.01f));
+  in.currentVrefMv = 130.0f;  // settled between the two
+  assert(near(autoRangeNextVrefMv(in), 100.0f, 0.01f));
+  in.currentVrefMv = 100.0f;
+  assert(near(autoRangeNextVrefMv(in), 100.0f, 0.01f));
+  // Without a soft floor (0, or below the floor): straight to the floor, as before.
+  in.currentVrefMv = 330.0f;
+  in.softFloorMv = 50.0f;
+  assert(near(autoRangeNextVrefMv(in), 100.0f, 0.01f));
+}
+
 int main() {
   testRfbFromCalibration();
   testConductance();
@@ -305,6 +385,9 @@ int main() {
   testAutoRangeStaleFrames();
   testAutoRangePeakWindow();
   testRfbFitTop();
+  testCalTable();
+  testAutoRangeSoftFloor();
+  testLeakFromTable();
   std::cout << "range math tests passed\n";
   return 0;
 }

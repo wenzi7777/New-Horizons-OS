@@ -94,6 +94,14 @@ class MatrixScanner {
   // rowOk[r] is false when every read of that row failed (ADC2 vs Wi-Fi).
   // Returns false only for bad arguments.
   bool readIdleRows(float* outMv, bool* rowOk, size_t rows, uint8_t samples);
+  // The same, read the way the scan reads a cell: one column driven at a time,
+  // the rows in turn, `frames` times; a row's answer is the median over the
+  // columns of each cell's mean. rfb_measure's calibration table must come from
+  // this path: the idle read (one pin read back to back, every column released)
+  // reads 1-10 mV higher than the scan does on the same row (A6DC, 2026-12-05),
+  // which is 8 % of a 98k cell's signal at 100 mV. The median keeps a pressed
+  // cell or two out of it. Returns false for bad arguments or no layout.
+  bool readScannedRows(float* outMv, bool* rowOk, size_t rows, uint8_t frames);
   void setStreamRawAdc(bool enabled) { streamRawAdc_ = enabled; }
   bool scanDue() const;
   size_t scanIntoPacketPayload(uint8_t* out, size_t capacity, MatrixFrame& frame);

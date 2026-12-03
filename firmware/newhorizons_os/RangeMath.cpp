@@ -28,6 +28,63 @@ float conductanceUs(float voutMv, float vrefMv, float rfbOhm, float offsetMv) {
   return signal / (vrefMv * rfbOhm) * 1.0e6f;
 }
 
+bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const float* onMv, size_t count,
+                float& offOut, float& onOut) {
+  offOut = 0.0f;
+  onOut = 0.0f;
+  if (!pointsMv || !offMv || !onMv || count == 0) {
+    return false;
+  }
+  if (count == 1) {
+    offOut = offMv[0];
+    onOut = onMv[0];
+  } else {
+    // The segment vrefMv falls in, or the end one it lies beyond.
+    size_t i = 0;
+    while (i + 2 < count && vrefMv > pointsMv[i + 1]) {
+      ++i;
+    }
+    const float span = pointsMv[i + 1] - pointsMv[i];
+    if (!(span > 0.0f)) {
+      return false;
+    }
+    const float t = (vrefMv - pointsMv[i]) / span;
+    offOut = offMv[i] + t * (offMv[i + 1] - offMv[i]);
+    onOut = onMv[i] + t * (onMv[i + 1] - onMv[i]);
+  }
+  return onOut - offOut >= kCalTableMinSpanMv;
+}
+
+float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, const float* offMv,
+                             const float* onMv, size_t count) {
+  float b = 0.0f, c = 0.0f;
+  if (!calTableAt(vrefMv, pointsMv, offMv, onMv, count, b, c)) {
+    return 0.0f;
+  }
+  const float signal = voutMv - b;
+  if (!(signal > 0.0f)) {
+    return 0.0f;
+  }
+  return signal / (c - b) * (1.0e6f / kCalResistorOhm);
+}
+
+float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const float* offMv, const float* onMv,
+                      size_t count, float leakOhm) {
+  float b = 0.0f, c = 0.0f;
+  if (!(leakOhm > 0.0f) || !calTableAt(vrefMv, pointsMv, offMv, onMv, count, b, c)) {
+    return 0.0f;
+  }
+  const float signal = v13Mv - b;
+  if (!(signal > kLeakDeadbandMv)) {
+    return 0.0f;
+  }
+  // mV per siemens of a cell at this Vref: 10k x (C - B).
+  const float mvPerS = kCalResistorOhm * (c - b);
+  const float g13 = signal / mvPerS;               // column 13's sensor
+  const float gLeak = g13 / (1.0f + g13 * leakOhm);  // in series with the pull-down
+  return gLeak * mvPerS;
+}
+
 float leakMv(float v13Mv, float vrefMv, float rfbOhm, float leakOhm, float offsetMv) {
   if (!(rfbOhm > 0.0f) || !(vrefMv > 0.0f) || !(leakOhm > 0.0f)) {
     return 0.0f;
@@ -97,7 +154,9 @@ float autoRangeNextVrefMv(const AutoRangeInput& in) {
     return current;  // the last frame was read at the old Vref
   }
   if (in.saturatedRows > 0) {
-    return in.floorMv;
+    float soft = in.softFloorMv > in.floorMv ? in.softFloorMv : in.floorMv;
+    soft = soft > in.ceilingMv && in.ceilingMv >= in.floorMv ? in.ceilingMv : soft;
+    return current > soft + 0.5f ? soft : in.floorMv;
   }
   if (current > in.ceilingMv) {
     return in.ceilingMv;
