@@ -1,5 +1,6 @@
 #include "MatrixScanner.h"
 
+#include <driver/gpio.h>
 #include <esp_timer.h>
 #if defined(ESP_ARDUINO_VERSION_MAJOR)
 #include <esp_efuse_rtc_calib.h>
@@ -802,6 +803,11 @@ void MatrixScanner::configurePins() {
   }
   for (size_t i = 0; i < colCount_; ++i) {
     pinMode(cols_[i], OUTPUT_OPEN_DRAIN);
+#if NHOS_BOARD_COL_DRIVE_CAP >= 0
+    // The driver's on-resistance is in series with every cell (BoardConfig.h).
+    gpio_set_drive_capability(static_cast<gpio_num_t>(cols_[i]),
+                              static_cast<gpio_drive_cap_t>(NHOS_BOARD_COL_DRIVE_CAP));
+#endif
     digitalWrite(cols_[i], HIGH);
   }
 }

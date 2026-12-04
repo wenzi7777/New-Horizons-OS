@@ -95,6 +95,11 @@
 #define NHOS_BOARD_HAS_DAC_VREF 1
 #define NHOS_BOARD_HAS_PCA9536 1
 #define NHOS_BOARD_HAS_BATID 1
+// Column GPIOs at the strongest driver (GPIO_DRIVE_CAP_3): the open-drain
+// on-resistance sits in series with every cell and the calibration network
+// does not see it. Measured on A6DC with a 1k cell: ~62 ohm -> ~47 ohm, and
+// GPIO18 (D1), ~37 ohm weaker than the others at the default, then matches.
+#define NHOS_BOARD_COL_DRIVE_CAP 3
 // Apps may reach the exposed I2C bus (FPC2.16 SDA / FPC2.17 SCL, shared with
 // the board's own chips, which apps are denied: AppContract.h kVmI2cDenied)
 // and UART0 (FPC1.17 TX = GPIO43, FPC1.16 RX = GPIO44; free, the console
@@ -201,6 +206,9 @@
 #endif
 #ifndef NHOS_BOARD_EXT_LED_RMT
 #define NHOS_BOARD_EXT_LED_RMT 0
+#endif
+#ifndef NHOS_BOARD_COL_DRIVE_CAP
+#define NHOS_BOARD_COL_DRIVE_CAP -1  // leave the core's default
 #endif
 #ifndef NHOS_BOARD_HAS_DAC_VREF
 #define NHOS_BOARD_HAS_DAC_VREF 0
