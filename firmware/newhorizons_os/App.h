@@ -84,6 +84,9 @@ struct AppRun {
   uint32_t overruns = 0;
   uint8_t consecutiveOverruns = 0;
   uint32_t events = 0;
+  // log() events in the current one-second window (AppManager::logValue).
+  uint32_t logWindowMs = 0;
+  uint8_t logsInWindow = 0;
   // The slice a delivery is given: the guaranteed base, minus what is lent,
   // plus what is borrowed (AppShare). 0 while not running.
   uint32_t allocatedUs = 0;
@@ -126,6 +129,20 @@ class AppHost {
   // As above, but carrying a number -- the common case for a measurement.
   virtual void emitValue(const char* app, const char* event, float value) = 0;
   virtual void logLine(const char* app, const String& line) = 0;
+  // app.log(text, value): the device log line, and (since v2.7.0) a `log`
+  // event in app_events, so a developer sees it in order with the app's
+  // other events and it reaches recordings. Default: the log line only.
+  virtual void logValue(const char* app, const char* text, float value) {
+    logLine(app, String(text) + " " + String(value, 3));
+  }
+  // An event the runtime raises about the app (a fault), recorded whatever
+  // the app's own capabilities: unlike emit, the app did not ask for it.
+  virtual void runtimeEvent(const char* app, const char* event, const char* detail,
+                            bool hasValue, float value) {
+    (void)hasValue;
+    (void)value;
+    emitEvent(app, event, String(detail));
+  }
   // app.publish: `topic` (FNV-1a of its name) to every other running app.
   virtual void publish(const char* app, uint32_t topic, float value) {
     (void)app; (void)topic; (void)value;

@@ -1343,6 +1343,8 @@ void setup() {
     // only fail. See ControlServer::setEspNowOtaReceiver().
     control.setEspNowOtaReceiver(espNowOtaReceiver);
   }
+  // Developer option: app log() lines become events while it is on.
+  apps.setDevMode(deviceConfig.data().devMode);
   logBoot(String("boot_stage=control_ready port=") + String(nhos::kControlPort));
 
   logBoot(String("runtime_ready protocol=") + nhos::kProtocolName + " firmware=" + nhos::kFirmwareVersion +

@@ -648,6 +648,7 @@ void AppVm::setDeadline(const AppEvent& event) {
 
 void AppVm::raiseFault(uint8_t fault, const AppEvent& event) {
   fault_ = fault != 0 ? fault : 6;  // native_fault when unspecified
+  faultPc_ = machine_.pc();
   handler_ = -1;
   runMessage_ = false;
   inboxCount_ = 0;
@@ -655,7 +656,10 @@ void AppVm::raiseFault(uint8_t fault, const AppEvent& event) {
   releaseResources();
   if (event.host != nullptr) {
     const uint8_t count = sizeof(kVmFaultNames) / sizeof(kVmFaultNames[0]);
-    event.host->emitEvent(manifest_.name, "fault", fault_ < count ? kVmFaultNames[fault_] : "fault");
+    // value = the faulting pc, which `nhos logcat` maps to app.ts:line.
+    event.host->runtimeEvent(manifest_.name, "fault",
+                             fault_ < count ? kVmFaultNames[fault_] : "fault", true,
+                             static_cast<float>(faultPc_));
   }
 }
 
@@ -673,7 +677,7 @@ void AppVm::vmEmitValue(const char* event, float value) {
 
 void AppVm::vmLog(const char* text, float value) {
   if (host_ == nullptr) return;
-  host_->logLine(manifest_.name, String(text) + " " + String(value, 3));
+  host_->logValue(manifest_.name, text, value);
 }
 
 void AppVm::vmLed(bool on, const uint8_t rgb[3], uint16_t stateSlot) {
@@ -865,7 +869,12 @@ String AppVm::statusJson(bool withOutputs) const {
   json += ",\"fault\":\"";
   const uint8_t faults = sizeof(kVmFaultNames) / sizeof(kVmFaultNames[0]);
   json += fault_ < faults ? kVmFaultNames[fault_] : "fault";
-  json += "\"}";
+  json += "\"";
+  if (fault_ != 0) {
+    json += ",\"fault_pc\":";
+    json += String(faultPc_);
+  }
+  json += "}";
   if (!withOutputs) {
     json += "}";
     return json;

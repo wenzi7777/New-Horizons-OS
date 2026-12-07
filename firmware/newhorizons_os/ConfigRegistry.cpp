@@ -57,6 +57,8 @@ const ConfigEntry kEntries[] = {
      "NTP server used in WiFi mode."},
     {"clock.ntp_interval_s", ConfigType::Int, "set_clock_config", "ntp_interval_s",
      kMinNtpIntervalS, kMaxNtpIntervalS, nullptr, "Seconds between NTP re-syncs (WiFi mode)."},
+    {"debug.dev_mode", ConfigType::Bool, "set_dev_mode", "enabled", 0, 0, nullptr,
+     "Developer option: NH IDE may debug apps here; app log() lines become app events."},
     {"clock.sync_interval_s", ConfigType::Int, "set_clock_config", "sync_interval_s",
      kMinSyncIntervalS, kMaxSyncIntervalS, nullptr,
      "Seconds between time exchanges with the Gateway (WiFi) or Hub (ESP-NOW)."},
@@ -112,6 +114,7 @@ bool ConfigRegistry::readValue(const String& path, const DeviceConfig& config,
   if (path == "ota.auto_apply_on_boot") { out = boolText(data.ota.autoApplyOnBoot); return true; }
   if (path == "ota.channel") { out = data.ota.channel; return true; }
   if (path == "ota.manifest_url") { out = data.ota.manifestUrl; return true; }
+  if (path == "debug.dev_mode") { out = boolText(data.devMode); return true; }
   if (path == "clock.ntp_server") { out = data.clock.ntpServer; return true; }
   if (path == "clock.ntp_interval_s") { out = String(data.clock.ntpIntervalS); return true; }
   if (path == "clock.sync_interval_s") { out = String(data.clock.syncIntervalS); return true; }

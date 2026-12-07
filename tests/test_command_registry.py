@@ -44,6 +44,8 @@ V2_1_REMOVED = ["app_enable", "app_disable", "app_load_flow", "app_unload_flow"]
 V2_1_ADDED = ["app_reorder"]
 # v2.4.0: the magnetometer switch (off by default) and its calibration.
 V2_4_ADDED = ["set_mag", "set_mag_calibration"]
+# v2.7.0: developer mode (the debug port the nhos CLI connects to).
+V2_7_ADDED = ["set_dev_mode"]
 
 # v1.14.0 gated these inside their bodies (two idioms); exit_maintenance joins
 # them on purpose -- it was a silent no-op in normal mode.
@@ -63,9 +65,9 @@ class CommandTableTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)), "duplicate rows")
         self.assertEqual([n for n in names if n != "commands" and n not in V1_19_ADDED
                           and n not in V2_0_ADDED and n not in V2_1_ADDED
-                          and n not in V2_4_ADDED],
+                          and n not in V2_4_ADDED and n not in V2_7_ADDED],
                          [n for n in V1_14_COMMANDS if n not in V2_1_REMOVED])
-        for name in V1_19_ADDED + V2_0_ADDED + V2_1_ADDED + V2_4_ADDED:
+        for name in V1_19_ADDED + V2_0_ADDED + V2_1_ADDED + V2_4_ADDED + V2_7_ADDED:
             self.assertIn(name, names)
         for name in V2_1_REMOVED:
             self.assertNotIn(name, names)

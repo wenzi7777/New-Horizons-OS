@@ -145,6 +145,8 @@ const CommandSpec* ControlServer::commandTable(size_t& count) {
        "Store the magnetometer's hard/soft-iron calibration (offset, matrix), or clear it."},
       {"set_log", &ControlServer::cmdSetLog, 0,
        "Configure device rolling log level and capacity."},
+      {"set_dev_mode", &ControlServer::cmdSetDevMode, 0,
+       "Turn the developer option on or off (persisted). While on, NH IDE may debug apps on this device and app log() lines become app events."},
       {"set_indicators", &ControlServer::cmdSetIndicators, 0,
        "Configure supported indicator hardware. Brightness expects decimal values such as 0.10, 0.35, 0.50, or 1.00."},
       {"calibration_status", &ControlServer::cmdCalibrationStatus, 0,

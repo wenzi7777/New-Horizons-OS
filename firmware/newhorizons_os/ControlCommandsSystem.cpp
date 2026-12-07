@@ -97,6 +97,7 @@ String ControlServer::cmdStatus(const CommandContext& ctx) {
   jsonRawField(data, "action_button", actionButtonStatusJson(), first);
   jsonRawField(data, "scan_health", scanner_->healthJson(), first);
   jsonRawField(data, "findme", findme_ ? findme_->statusJson() : "{}", first);
+  jsonBoolField(data, "dev_mode", deviceConfig_ ? deviceConfig_->data().devMode : false, first);
   data += "}";
   return ok(cmd, "status", data);
 }

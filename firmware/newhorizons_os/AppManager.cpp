@@ -563,6 +563,33 @@ void AppManager::logLine(const char* app, const String& line) {
   storage_->logTagged("apps", String(app) + ": " + line, LogLevel::Info);
 }
 
+void AppManager::logValue(const char* app, const char* text, float value) {
+  logLine(app, String(text) + " " + String(value, 3));
+  if (!devMode_) {
+    return;
+  }
+  App* source = app != nullptr ? find(String(app)) : nullptr;
+  if (source != nullptr) {
+    AppRun& run = source->run;
+    const uint32_t now = millis();
+    if (now - run.logWindowMs >= 1000) {
+      run.logWindowMs = now;
+      run.logsInWindow = 0;
+    }
+    if (run.logsInWindow >= kMaxLogEventsPerSecond) {
+      ++eventsDropped_;
+      return;
+    }
+    ++run.logsInWindow;
+  }
+  recordEvent(app, "log", String(text), true, value);
+}
+
+void AppManager::runtimeEvent(const char* app, const char* event, const char* detail,
+                              bool hasValue, float value) {
+  recordEvent(app, event, String(detail), hasValue, value);
+}
+
 const char* AppManager::stateName(AppState state) {
   switch (state) {
     case AppState::Running: return "running";

@@ -2,7 +2,7 @@
 
 # Device commands
 
-105 commands, in dispatch-table order. A device reports the same table at run time
+106 commands, in dispatch-table order. A device reports the same table at run time
 with the `commands` command (firmware v1.15.0+). See PROTOCOL.md for the request and
 reply envelope.
 
@@ -84,6 +84,7 @@ Flags:
 | `set_mag` |  | Enable or disable the magnetometer (off by default) and set the calibration reminder interval. |
 | `set_mag_calibration` |  | Store the magnetometer's hard/soft-iron calibration (offset, matrix), or clear it. |
 | `set_log` |  | Configure device rolling log level and capacity. |
+| `set_dev_mode` |  | Turn the developer option on or off (persisted). While on, NH IDE may debug apps on this device and app log() lines become app events. |
 | `set_indicators` |  | Configure supported indicator hardware. Brightness expects decimal values such as 0.10, 0.35, 0.50, or 1.00. |
 | `calibration_status` |  | Query manual calibration status, coverage, and metadata. |
 | `calibration_enable` |  | Enable the saved manual calibration profile. |

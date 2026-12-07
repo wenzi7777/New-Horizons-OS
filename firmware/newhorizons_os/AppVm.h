@@ -194,6 +194,7 @@ class AppVm : public App, private VmHostSink {
   uint32_t lastPersistMs_ = 0;
   int8_t handler_ = -1;  // the VmEvent being run, or -1
   uint8_t fault_ = 0;
+  uint16_t faultPc_ = 0;
   bool framesSeen_ = false;
   bool degraded_ = false;
   // Short presses not yet shown to a handler. Each one is true for exactly

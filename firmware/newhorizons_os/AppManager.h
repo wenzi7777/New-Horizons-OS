@@ -86,6 +86,19 @@ class AppManager : public AppHost {
   void emitEvent(const char* app, const char* event, const String& detail) override;
   void emitValue(const char* app, const char* event, float value) override;
   void logLine(const char* app, const String& line) override;
+  void logValue(const char* app, const char* text, float value) override;
+  void runtimeEvent(const char* app, const char* event, const char* detail, bool hasValue,
+                    float value) override;
+  // At most this many `log` events per app per second reach app_events (the
+  // device log line is always written); the rest are counted as dropped. A
+  // log() in an on("frame") handler would otherwise flush every other event
+  // out of the 32-entry ring and crowd the stream packets.
+  static constexpr uint8_t kMaxLogEventsPerSecond = 10;
+  // Developer option (DeviceConfig::devMode): log() lines become `log`
+  // events only while it is on, so a device in normal use streams exactly
+  // what it did before. Faults carry their pc either way.
+  void setDevMode(bool enabled) { devMode_ = enabled; }
+  bool devMode() const { return devMode_; }
   // app.publish: queued for every other running app (each keeps
   // kVmMessageQueue; an app's on("message") handlers run on its next
   // delivery, inside its own budget).
@@ -162,6 +175,7 @@ class AppManager : public AppHost {
   // Highest event sequence already handed to a stream packet.
   uint32_t streamedSeq_ = 0;
   uint32_t eventsDropped_ = 0;
+  bool devMode_ = false;
   uint32_t dispatches_ = 0;
   uint32_t frameSeq_ = 0;
   uint32_t totalBudgetUs_ = 0;

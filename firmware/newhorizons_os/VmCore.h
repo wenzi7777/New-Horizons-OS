@@ -207,6 +207,9 @@ class VmMachine {
     callDepth_ = 0;
   }
   uint8_t fault() const { return fault_; }
+  // Byte offset into the code of the instruction that faulted (or where a
+  // suspended handler will resume). The SDK maps it back to a source line.
+  uint16_t pc() const { return pc_; }
   bool runDegraded() const { return runDegraded_; }
   bool persistDirty() const { return persistDirty_; }
   void clearPersistDirty() { persistDirty_ = false; }

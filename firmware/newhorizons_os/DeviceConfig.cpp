@@ -619,6 +619,7 @@ void DeviceConfig::setDefaults() {
   data_.filter.median = kFilterDefaultMedian;
   data_.filter.alpha = kFilterDefaultAlpha;
   data_.imuEnabled = true;
+  data_.devMode = false;
   data_.magEnabled = false;
   data_.magCalIntervalDays = kDefaultMagCalIntervalDays;
   data_.magCal = MagCalibrationData();
@@ -709,6 +710,11 @@ bool DeviceConfig::applyJson(const String& json) {
   const String imu = objectForKey(json, "imu");
   if (!imu.isEmpty()) {
     data_.imuEnabled = extractBool(imu, "enabled", data_.imuEnabled);
+  }
+
+  const String dev = objectForKey(json, "dev");
+  if (!dev.isEmpty()) {
+    data_.devMode = extractBool(dev, "enabled", data_.devMode);
   }
 
   const String mag = objectForKey(json, "mag");
@@ -896,7 +902,9 @@ String DeviceConfig::toJson() const {
   out += transportJson();
   out += ",\"clock\":";
   out += clockJson();
-  out += "}";
+  out += ",\"dev\":{\"enabled\":";
+  out += data_.devMode ? "true" : "false";
+  out += "}}";
   return out;
 }
 

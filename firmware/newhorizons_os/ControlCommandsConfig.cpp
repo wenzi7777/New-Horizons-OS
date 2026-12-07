@@ -546,6 +546,31 @@ String ControlServer::cmdSetBatteryProfile(const CommandContext& ctx) {
   return ok(cmd, "battery_profile_updated", data);
 }
 
+// set_dev_mode
+String ControlServer::cmdSetDevMode(const CommandContext& ctx) {
+  const String& cmd = ctx.cmd;
+  bool enabled = false;
+  if (!jsonExtractBool(ctx.request, "enabled", enabled)) {
+    // No default on purpose: a malformed request must not change it.
+    return error(cmd, "enabled_required");
+  }
+  if (deviceConfig_ == nullptr) {
+    return error(cmd, "config_unavailable");
+  }
+  deviceConfig_->setDevMode(enabled);
+  if (!deviceConfig_->save(*storage_)) {
+    return error(cmd, "config_write_failed");
+  }
+  if (apps_ != nullptr) {
+    apps_->setDevMode(enabled);
+  }
+  String data = "{";
+  bool first = true;
+  jsonBoolField(data, "dev_mode", enabled, first);
+  data += "}";
+  return ok(cmd, enabled ? "dev_mode_on" : "dev_mode_off", data);
+}
+
 // set_imu
 String ControlServer::cmdSetImu(const CommandContext& ctx) {
   const String& cmd = ctx.cmd;

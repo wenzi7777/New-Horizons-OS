@@ -133,6 +133,10 @@ struct DeviceConfigData {
   OledConfig oled;
   TransportConfig transport;
   ClockConfig clock;
+  // Developer option: NH IDE (Studio / Desktop) debugs apps only on a device
+  // that has it on, and app log() lines become app events only while it is on
+  // (AppManager::setDevMode). Switched through set_dev_mode; persists.
+  bool devMode = false;
 };
 
 class DeviceConfig {
@@ -170,6 +174,7 @@ class DeviceConfig {
   bool setTransport(const String& mode, const String& hubMac);
   void setTransportLastKnownChannel(uint8_t channel);
   bool setClockConfig(const String& ntpServer, uint32_t ntpIntervalS, uint32_t syncIntervalS);
+  void setDevMode(bool enabled) { data_.devMode = enabled; }
 
   String statusJson() const;
   String filterJson() const;

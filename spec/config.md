@@ -2,7 +2,7 @@
 
 # Device configuration
 
-23 keys, read with `config_get --path <key>` and written with
+24 keys, read with `config_get --path <key>` and written with
 `config_set --path <key> --value <v>` (or the listed command directly). `config_schema`
 returns this table, with a hash, at run time.
 
@@ -30,4 +30,5 @@ returns this table, with a hash, at run time.
 | `power.charge_profile` | enum | `compatible`, `fast` | `set_charge_profile profile` | Battery charge current preset. |
 | `clock.ntp_server` | text |  | `set_clock_config ntp_server` | NTP server used in WiFi mode. |
 | `clock.ntp_interval_s` | int | 60 – 86400 | `set_clock_config ntp_interval_s` | Seconds between NTP re-syncs (WiFi mode). |
+| `debug.dev_mode` | bool |  | `set_dev_mode enabled` | Developer option: NH IDE may debug apps here; app log() lines become app events. |
 | `clock.sync_interval_s` | int | 5 – 3600 | `set_clock_config sync_interval_s` | Seconds between time exchanges with the Gateway (WiFi) or Hub (ESP-NOW). |

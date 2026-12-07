@@ -181,6 +181,7 @@ class ControlServer {
   String cmdSetMagCalibration(const CommandContext& ctx);
   void syncMagnetometerFromConfig();
   String cmdSetLog(const CommandContext& ctx);
+  String cmdSetDevMode(const CommandContext& ctx);
   String cmdSetIndicators(const CommandContext& ctx);
   String cmdCalibrationStatus(const CommandContext& ctx);
   String cmdCalibrationEnable(const CommandContext& ctx);

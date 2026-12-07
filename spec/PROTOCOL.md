@@ -276,6 +276,26 @@ the Desktop renders from polled commands), a `manifest` (id, version, `min_os`,
   declares `burst` may borrow time other apps leave unused, up to half the
   total, never guaranteed.
 
+### 5.1 Developer option (v2.7.0)
+
+For developing apps on a real device from NH IDE (the app editor in NH Studio
+and the Desktop), over the device's normal connection — no extra port or tool.
+
+- **Switch.** `set_dev_mode {"enabled":true|false}` (config path
+  `debug.dev_mode`), persisted until turned off; `enabled` has no default
+  (`enabled_required`). `status` reports `dev_mode`. NH IDE debugs only a
+  device that has it on.
+- **App log lines.** While it is on, an app's `log(text, value)` is also an
+  `app_events` entry (and rides the stream's `app_event` TLVs) with
+  `event:"log"`, `detail:text`, `value` — at most 10 per app per second; the
+  rest count in `dropped`. The device log line is written either way. While it
+  is off, nothing changes in what a device streams.
+- **Fault position** (always, on or off). A `fault` event carries `value` =
+  the byte offset (pc) of the faulting instruction in the image, and
+  `app_list` reports `fault_pc` for a faulted app; the SDK's `linemap.mjs`
+  maps it back to a source line. Faults are recorded whatever the app's
+  capabilities (the app did not emit them).
+
 ## 6. /proc
 
 `file_list` / `file_read_begin` / `file_read_chunk` with `"scope":"proc"` read
