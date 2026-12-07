@@ -967,6 +967,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
   if (request.indexOf("\"leak_comp\"") >= 0) {
     range_->setLeakCompensation(extractBool(request, "leak_comp", range_->leakCompensation()));
   }
+  // ADC linearisation of conductance (on by default; off only to compare).
+  if (request.indexOf("\"adc_lin\"") >= 0) {
+    range_->setAdcLinearization(extractBool(request, "adc_lin", range_->adcLinearization()));
+  }
   const String mode = extractString(request, "mode");
   if (!mode.isEmpty()) {
     RangeMode next;
@@ -1288,7 +1292,22 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
       off += "]";
       on += "]";
     }
-    data += ",\"table\":{\"off_mv\":" + off + "],\"on_mv\":" + on + "]}";
+    data += ",\"table\":{\"off_mv\":" + off + "],\"on_mv\":" + on + "]";
+    // The ADC correction each row's readings gave (mV at the interior knots;
+    // all 0 for a row without one).
+    String knots = "[", lin = "[";
+    for (size_t j = 1; j + 1 < kAdcLinKnots; ++j) {
+      knots += (j > 1 ? "," : "") + String(static_cast<int>(kAdcLinKnotsMv[j]));
+    }
+    for (size_t r = 0; r < rows; ++r) {
+      const float* p = range_->adcLinParams(r);
+      lin += r ? ",[" : "[";
+      for (size_t j = 0; j < kAdcLinParams; ++j) {
+        lin += (j ? "," : "") + String(p != nullptr ? p[j] : 0.0f, 2);
+      }
+      lin += "]";
+    }
+    data += ",\"adc_lin_knots_mv\":" + knots + "],\"adc_lin_mv\":" + lin + "]}";
   }
   data += ",\"rows\":" + rowsJson + ",\"range\":" + range_->statusJson() + "}";
   return ok(cmd, "rfb_measured", data);

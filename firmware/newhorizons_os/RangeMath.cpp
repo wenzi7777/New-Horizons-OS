@@ -1,5 +1,7 @@
 #include "RangeMath.h"
 
+#include <cmath>
+
 namespace nhos {
 
 float rfbFromCalibration(float calOnMv, float vrefMv) {
@@ -83,6 +85,170 @@ float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const fl
   const float g13 = signal / mvPerS;               // column 13's sensor
   const float gLeak = g13 / (1.0f + g13 * leakOhm);  // in series with the pull-down
   return gLeak * mvPerS;
+}
+
+const float kAdcLinKnotsMv[kAdcLinKnots] = {80.0f, 300.0f, 560.0f, 970.0f, 1630.0f, 2100.0f};
+
+namespace {
+
+// Hat function of interior knot j (0-based: knot j + 1) at mv.
+double adcLinBasis(size_t j, float mv) {
+  const size_t k = j + 1;
+  const float x = mv;
+  if (x <= kAdcLinKnotsMv[k - 1] || x >= kAdcLinKnotsMv[k + 1]) {
+    return 0.0;
+  }
+  if (x <= kAdcLinKnotsMv[k]) {
+    return (x - kAdcLinKnotsMv[k - 1]) / static_cast<double>(kAdcLinKnotsMv[k] - kAdcLinKnotsMv[k - 1]);
+  }
+  return (kAdcLinKnotsMv[k + 1] - x) / static_cast<double>(kAdcLinKnotsMv[k + 1] - kAdcLinKnotsMv[k]);
+}
+
+// Adds one line's normal equations: the readings y (B or C) against Vref, with
+// each column (y itself and every basis) first stripped of its own straight
+// line in Vref. Returns false when the line has too few usable readings.
+bool adcLinAccumulate(const float* pointsMv, const float* y, size_t count,
+                      double ata[kAdcLinParams][kAdcLinParams], double atb[kAdcLinParams]) {
+  size_t idx[kCalTableMaxPoints];
+  size_t n = 0;
+  for (size_t i = 0; i < count && i < kCalTableMaxPoints; ++i) {
+    if (y[i] > 0.0f && !isSaturatedMv(y[i])) {
+      idx[n++] = i;
+    }
+  }
+  if (n < kAdcLinMinPoints) {
+    return false;
+  }
+  double mv = 0.0;
+  for (size_t a = 0; a < n; ++a) {
+    mv += pointsMv[idx[a]];
+  }
+  mv /= static_cast<double>(n);
+  double sxx = 0.0;
+  for (size_t a = 0; a < n; ++a) {
+    const double d = pointsMv[idx[a]] - mv;
+    sxx += d * d;
+  }
+  if (!(sxx > 0.0)) {
+    return false;
+  }
+  // Column c = 0..kAdcLinParams-1: basis c; column kAdcLinParams: y.
+  double col[kAdcLinParams + 1][kCalTableMaxPoints];
+  for (size_t c = 0; c <= kAdcLinParams; ++c) {
+    double mean = 0.0, sxy = 0.0;
+    for (size_t a = 0; a < n; ++a) {
+      col[c][a] = c < kAdcLinParams ? adcLinBasis(c, y[idx[a]]) : y[idx[a]];
+      mean += col[c][a];
+    }
+    mean /= static_cast<double>(n);
+    for (size_t a = 0; a < n; ++a) {
+      sxy += (pointsMv[idx[a]] - mv) * (col[c][a] - mean);
+    }
+    const double slope = sxy / sxx;
+    for (size_t a = 0; a < n; ++a) {
+      col[c][a] -= mean + slope * (pointsMv[idx[a]] - mv);
+    }
+  }
+  // Minimise |P y + P Phi h|^2: (Phi'P'P Phi) h = -(Phi'P'P y).
+  for (size_t r = 0; r < kAdcLinParams; ++r) {
+    for (size_t c = 0; c < kAdcLinParams; ++c) {
+      double s = 0.0;
+      for (size_t a = 0; a < n; ++a) {
+        s += col[r][a] * col[c][a];
+      }
+      ata[r][c] += s;
+    }
+    double s = 0.0;
+    for (size_t a = 0; a < n; ++a) {
+      s += col[r][a] * col[kAdcLinParams][a];
+    }
+    atb[r] -= s;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onMv, size_t count,
+                     float* paramsOut) {
+  if (paramsOut == nullptr) {
+    return false;
+  }
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    paramsOut[j] = 0.0f;
+  }
+  if (!pointsMv || !offMv || !onMv || count < kAdcLinMinPoints || count > kCalTableMaxPoints) {
+    return false;
+  }
+  double a[kAdcLinParams][kAdcLinParams] = {};
+  double b[kAdcLinParams] = {};
+  const bool haveOff = adcLinAccumulate(pointsMv, offMv, count, a, b);
+  const bool haveOn = adcLinAccumulate(pointsMv, onMv, count, a, b);
+  if (!haveOff && !haveOn) {
+    return false;
+  }
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    a[j][j] += kAdcLinRidge;
+  }
+  // Gaussian elimination with partial pivoting (8 x 8, positive definite).
+  for (size_t c = 0; c < kAdcLinParams; ++c) {
+    size_t piv = c;
+    for (size_t r = c + 1; r < kAdcLinParams; ++r) {
+      if (std::fabs(a[r][c]) > std::fabs(a[piv][c])) {
+        piv = r;
+      }
+    }
+    if (!(std::fabs(a[piv][c]) > 1e-12)) {
+      return false;
+    }
+    if (piv != c) {
+      for (size_t k = 0; k < kAdcLinParams; ++k) {
+        const double t = a[c][k];
+        a[c][k] = a[piv][k];
+        a[piv][k] = t;
+      }
+      const double t = b[c];
+      b[c] = b[piv];
+      b[piv] = t;
+    }
+    for (size_t r = c + 1; r < kAdcLinParams; ++r) {
+      const double f = a[r][c] / a[c][c];
+      for (size_t k = c; k < kAdcLinParams; ++k) {
+        a[r][k] -= f * a[c][k];
+      }
+      b[r] -= f * b[c];
+    }
+  }
+  double h[kAdcLinParams];
+  for (size_t c = kAdcLinParams; c-- > 0;) {
+    double s = b[c];
+    for (size_t k = c + 1; k < kAdcLinParams; ++k) {
+      s -= a[c][k] * h[k];
+    }
+    h[c] = s / a[c][c];
+    if (!std::isfinite(h[c]) || std::fabs(h[c]) > kAdcLinMaxMv) {
+      return false;
+    }
+  }
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    paramsOut[j] = static_cast<float>(h[j]);
+  }
+  return true;
+}
+
+float adcLinearMv(float mv, const float* params) {
+  if (params == nullptr || !(mv > kAdcLinKnotsMv[0]) || !(mv < kAdcLinKnotsMv[kAdcLinKnots - 1])) {
+    return mv;
+  }
+  size_t k = 0;
+  while (k + 2 < kAdcLinKnots && mv > kAdcLinKnotsMv[k + 1]) {
+    ++k;
+  }
+  // h at knot k and k + 1 (end knots are 0).
+  const float h0 = (k == 0) ? 0.0f : params[k - 1];
+  const float h1 = (k + 1 == kAdcLinKnots - 1) ? 0.0f : params[k];
+  const float t = (mv - kAdcLinKnotsMv[k]) / (kAdcLinKnotsMv[k + 1] - kAdcLinKnotsMv[k]);
+  return mv + h0 + t * (h1 - h0);
 }
 
 float leakMv(float v13Mv, float vrefMv, float rfbOhm, float leakOhm, float offsetMv) {

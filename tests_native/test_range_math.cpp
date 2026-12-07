@@ -371,6 +371,85 @@ void testAutoRangeSoftFloor() {
   assert(near(autoRangeNextVrefMv(in), 100.0f, 0.01f));
 }
 
+// The ADC's mV reading: the true voltage plus a ripple through the knots.
+static float rippleMv(float trueMv, const float* ripple) {
+  return adcLinearMv(trueMv, ripple) - trueMv;
+}
+
+void testAdcLin() {
+  float p[kAdcLinParams];
+  // The identity outside the knots and with no correction.
+  const float zero[kAdcLinParams] = {};
+  assert(adcLinearMv(50.0f, zero) == 50.0f && adcLinearMv(1000.0f, zero) == 1000.0f);
+  const float ripple[kAdcLinParams] = {-5.0f, -1.0f, 9.0f, 2.0f};
+  assert(adcLinearMv(60.0f, ripple) == 60.0f);
+  assert(adcLinearMv(2500.0f, ripple) == 2500.0f);
+  assert(near(adcLinearMv(970.0f, ripple), 979.0f, 1e-3f));          // on a knot
+  assert(near(adcLinearMv(190.0f, ripple), 190.0f - 2.5f, 1e-3f));   // halfway 80 -> 300
+  assert(near(adcLinearMv(1865.0f, ripple), 1865.0f + 1.0f, 1e-3f)); // halfway 1630 -> 2100
+
+  // Synthetic board: linear DAC and op-amp (B = 0.99 V - 1, C = 2.98 V + 2,
+  // Rfb ~ 19.8k), read through an ADC with the ripple above. The fit must
+  // undo the ripple, and with it the conductance error of a 4.7k cell.
+  const float v[9] = {100, 125, 150, 200, 250, 330, 450, 550, 700};
+  float bt[9], ct[9], b[9], c[9];
+  for (int i = 0; i < 9; ++i) {
+    bt[i] = 0.99f * v[i] - 1.0f;
+    ct[i] = 2.98f * v[i] + 2.0f;
+    b[i] = bt[i] + rippleMv(bt[i], ripple);
+    c[i] = ct[i] + rippleMv(ct[i], ripple);
+  }
+  assert(adcLinFromTable(v, b, c, 9, p));
+  float bl[9], cl[9];
+  for (int i = 0; i < 9; ++i) {
+    bl[i] = adcLinearMv(b[i], p);
+    cl[i] = adcLinearMv(c[i], p);
+  }
+  float worstRaw = 0.0f, worstLin = 0.0f;
+  const float g0 = 1.0e6f / 4700.0f;
+  for (int i = 2; i < 9; ++i) {
+    const float voutTrue = bt[i] + (ct[i] - bt[i]) * (10000.0f / 4700.0f);
+    if (voutTrue >= 2100.0f) {
+      continue;  // beyond the knots nothing is corrected
+    }
+    const float vout = voutTrue + rippleMv(voutTrue, ripple);
+    const float eRaw = std::fabs(conductanceFromTableUs(vout, v[i], v, b, c, 9) / g0 - 1.0f);
+    const float eLin = std::fabs(conductanceFromTableUs(adcLinearMv(vout, p), v[i], v, bl, cl, 9) / g0 - 1.0f);
+    worstRaw = eRaw > worstRaw ? eRaw : worstRaw;
+    worstLin = eLin > worstLin ? eLin : worstLin;
+  }
+  assert(worstRaw > 0.01f);   // the ripple costs over 1 %
+  assert(worstLin < 0.002f);  // and the fit takes it back under 0.2 %
+
+  // A6DC row 2 as measured (2026-12-04): the same curve as the offline fit
+  // (tactile-shear-experiment/recordings/paper_autorange/adc_lin.py).
+  const float ab[9] = {88.9f, 113.77f, 138.92f, 189.73f, 241.77f, 323.92f, 445.96f, 541.02f, 689.0f};
+  const float ac[9] = {292.08f, 365.87f, 442.44f, 585.21f, 732.29f, 966.04f, 1329.13f, 1629.98f, 2080.75f};
+  const float want[kAdcLinParams] = {-5.555f, -1.303f, 8.749f, 1.964f};
+  assert(adcLinFromTable(v, ab, ac, 9, p));
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    assert(near(p[j], want[j], 0.05f));
+  }
+
+  // Too few points, no table, or a bend no ADC has: no correction.
+  assert(!adcLinFromTable(v, ab, ac, 4, p) && p[0] == 0.0f);
+  assert(!adcLinFromTable(nullptr, ab, ac, 9, p));
+  float bent[9];
+  for (int i = 0; i < 9; ++i) {
+    bent[i] = ac[i] + (i == 5 ? 200.0f : 0.0f);
+  }
+  assert(!adcLinFromTable(v, ab, bent, 9, p));
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    assert(p[j] == 0.0f);
+  }
+  // A saturated reading is left out, not fitted.
+  float sat[9];
+  for (int i = 0; i < 9; ++i) {
+    sat[i] = i == 8 ? 3150.0f : ac[i];
+  }
+  assert(adcLinFromTable(v, ab, sat, 9, p));
+}
+
 int main() {
   testRfbFromCalibration();
   testConductance();
@@ -388,6 +467,7 @@ int main() {
   testCalTable();
   testAutoRangeSoftFloor();
   testLeakFromTable();
+  testAdcLin();
   std::cout << "range math tests passed\n";
   return 0;
 }

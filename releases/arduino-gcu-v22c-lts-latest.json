@@ -1,11 +1,11 @@
 {
-  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.1/releases/notes/v2.6.1.md",
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.2/releases/notes/v2.6.2.md",
   "firmware": {
-    "sha256": "99b7d3de941fb7d66d18ef906cab1cfb023082769d3edf7836e5d4d005296e8d",
-    "size": 1664528,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.6.1.bin"
+    "sha256": "9a5db84dad9f70179fef3dcb86560f97fc49d60ec1463ff566e963d49f129b61",
+    "size": 1665904,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.2/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.6.2.bin"
   },
-  "latest": "v2.6.1",
+  "latest": "v2.6.2",
   "model": "VD-CTL/R v2.2.C GCU LTS",
   "product": "NHOS Arduino",
   "protocol": "NHO/Arduino/1"

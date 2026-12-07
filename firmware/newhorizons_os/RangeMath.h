@@ -65,6 +65,41 @@ float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, 
 static constexpr float kLeakDeadbandMv = 1.0f;
 float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const float* offMv, const float* onMv,
                       size_t count, float leakOhm = kLeakResistorOhm);
+// ADC linearisation from the same table (v2.6.2). The ESP32-S3's calibrated mV
+// (IDF curve fitting) is off by a fixed ripple of about +-5-10 mV over
+// 0.1-2.1 V -- the same shape on every row and both boards measured
+// (2026-12-04: -5 mV near 450 mV, +9-11 mV near 970 mV). Wherever Vout, B and
+// C sit on differently bent parts of it, the ratio above is off by 1-3 %.
+// The table shows the ripple by itself: the DAC and the op-amp are linear, so
+// the true B and C are straight lines in Vref, and whatever bends them is the
+// ADC. adcLinFromTable() finds the correction h (piecewise linear through
+// kAdcLinKnotsMv = 80/300/560/970/1630/2100 mV, 0 at both end knots and outside them) that makes
+// B + h(B) and C + h(C) as straight as possible (linear least squares, each
+// line with its own slope and intercept, a small ridge for knots no reading
+// constrains). The linear part of h cancels in the ratio, so it has none.
+// Knots are wide on purpose: for a small signal (a high-resistance cell, Vout
+// a few tens of mV above B) the ratio depends on h's slope near B, and with
+// 100-150 mV between knots half a millivolt of fit noise is a 1 % slope error.
+// Ten knots (80..2100 every 100-370 mV) cost 98k-198k 3-4 % at 200-400 mV on
+// the bench (A6DC, 2026-12-04); six keep the gain on large signals and cut
+// the p90 on all three data sets offline.
+// Conductance then uses g(x) = x + h(x) on Vout, B and C alike. Offline on the
+// E1 resistor runs (no reference resistor used to fit), median / p90 error
+// from 150 mV up: A6DC 1.30 / 4.1 -> 0.82 / 3.8 %, 16D4 1.34 / 3.7 -> 0.45 / 2.4 %.
+// Returns false (params all 0) when the table cannot say: fewer than
+// kAdcLinMinPoints usable readings on both lines, or a correction above
+// kAdcLinMaxMv anywhere (something else bent the table).
+static constexpr size_t kAdcLinKnots = 6;
+static constexpr size_t kAdcLinParams = kAdcLinKnots - 2;  // the interior knots
+extern const float kAdcLinKnotsMv[kAdcLinKnots];
+static constexpr size_t kAdcLinMinPoints = 5;
+static constexpr float kAdcLinMaxMv = 25.0f;
+static constexpr float kAdcLinRidge = 0.01f;
+bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onMv, size_t count,
+                     float* paramsOut);
+// g(mv) = mv + h(mv); h = 0 at and beyond the end knots. params: kAdcLinParams values.
+float adcLinearMv(float mv, const float* params);
+
 // B and C at vrefMv (the interpolation above); false without a usable table.
 bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const float* onMv, size_t count,
                 float& offOut, float& onOut);

@@ -147,6 +147,18 @@ G [µS] = (Vout − Vref − offset) / (Vref × Rfb) × 1e6
 
 ---
 
+## ADC 線性化（v2.6.2，2026-12-07 發布）
+
+v2.6 的每 Vref 校正表把電導算成 G = (Vout − B) / (C − B) × 100 µS。剩下的誤差主要來自 ESP32-S3 ADC 的曲線誤差：IDF curve fitting 之後還有固定的 ±5–10 mV 波紋（450 mV 附近約 −5 mV，970 mV 附近 +9–11 mV），兩塊板、14 列的形狀都一樣。Vout、B、C 落在曲線上不同彎度的地方時，比值就差 1–3 %。
+
+- **怎麼找曲線**：DAC 與運放是線性的，所以真正的 B、C 對 Vref 都是直線；把它們拉彎的就是 ADC。`adcLinFromTable()`（`RangeMath`）在節點 80/300/560/970/1630/2100 mV 上（原本 10 節點，實機上小訊號被斜率誤差拖累，改 6 節點）找一條分段線性修正 h（兩端為 0，範圍外不修正），讓 B + h(B) 和 C + h(C) 盡量直（線性最小平方，每條線自己的斜率與截距，加 0.01 的 ridge）。不用任何參考電阻。
+- **套用**：每列在載入表或 `rfb_measure` 後各算一次。電導模式下 Vout、B、C 都經過 g(x) = x + h(x)；raw mV 輸出不動。column 13 的漏電補償也在同一個域裡算。
+- **安全**：少於 5 個可用點、或任何節點超過 25 mV（表被別的東西拉彎）→ 該列不修正。
+- **開關**：`set_range {"adc_lin": false}`（預設開，NVS `rng_alin`），只給比較用。status 的 range 回報 `adc_linearization` 與 `adc_lin_rows`；`rfb_measure {"table": true}` 另外回傳 `adc_lin_knots_mv` 和每列的 `adc_lin_mv`。錄製的 meta 記下 `range.adc_linearization`（Desktop 與 TS engine）。
+- **離線效果**（E1 電阻數據，Vref ≥150 mV，誤差中位）：A6DC 1.30 → 0.88 %，16D4 1.34 → 0.57 %。p90 與 Vref 100–125 mV 沒有改善（那裡是小訊號的雜訊）。分析在 `tactile-shear-experiment/recordings/paper_autorange/results_ADC.md`。
+- **實機**（A6DC，A2/D1，2026-12-07，7 顆電阻、韌體開/關同一步比較）：Vref ≥150 mV 誤差中位 1.16 → 0.94 %，p90 3.7 → 3.7 %。98k 2.8 → 1.2 %、22k 1.0 → 0.7 %；198k（訊號約 30 mV）2.8 → 3.7 %、4.71k 0.6 → 1.0 % 變差。10 節點版的 p90 是 3.9 → 4.4 %，所以改 6 節點。
+- **限制**：2.1 V 以上沒有表的資訊，不修正；只在 A6DC row 2（ADC1）上用電阻驗證過，ADC2 列未驗證；極小訊號的高阻值會變差。
+
 ## 已決定（2026-11-16）
 
 1. **舊的 `virtual` / `auto` 直接重設。** 目前只有開發者自己在用，v2.0.F 還沒廣泛使用，不需要遷移提示。

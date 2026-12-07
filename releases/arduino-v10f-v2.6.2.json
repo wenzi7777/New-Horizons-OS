@@ -1,0 +1,12 @@
+{
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.2/releases/notes/v2.6.2.md",
+  "firmware": {
+    "sha256": "b79d49823f2a87eaecddbb81b96f8b8c18154a4f2fa574ec6c3cf1e9fa0f058e",
+    "size": 1692416,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.6.2/releases/artifacts/newhorizons-os-v10f-v2.6.2.bin"
+  },
+  "latest": "v2.6.2",
+  "model": "VD-CTL/R v1.0.F 2026.4",
+  "product": "NHOS Arduino",
+  "protocol": "NHO/Arduino/1"
+}

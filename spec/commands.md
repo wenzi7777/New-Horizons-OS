@@ -73,7 +73,7 @@ Flags:
 | `set_battery_profile` |  | Set the manual battery profile (capacity, max charge current). |
 | `set_vref` |  | Set the Vref DAC (mV, register only) and its operator ceiling (v2.0.F). |
 | `calibration_switch` |  | Switch the calibration network on or off (v2.0.F; opens again on reboot). |
-| `set_range` |  | Choose ADC mV, conductance (uS) or auto range (conductance), and GPIO45 leak compensation (v2.0.F). |
+| `set_range` |  | Choose ADC mV, conductance (uS) or auto range (conductance), GPIO45 leak compensation and ADC linearisation (v2.0.F). |
 | `rfb_measure` |  | Calibrate the range modes: each row's Rfb and per-Vref table through the calibration network (v2.0.F). |
 | `matrix_sample` | heavy | The median of each cell over duration_ms, as the stream would carry it (range applied) or raw (v2.0.F). |
 | `vref_sweep` | heavy | Step Vref and record each step's Rfb and raw matrix, for checking whether a material is a pure resistance (v2.0.F). |

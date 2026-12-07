@@ -43,6 +43,10 @@ class RangeCompensator {
   bool leakCompensation() const { return leakComp_; }
   bool setMode(RangeMode mode);
   bool setLeakCompensation(bool on);
+  // ADC linearisation of conductance (RangeMath adcLinFromTable): on by default,
+  // persisted; off only for comparison.
+  bool adcLinearization() const { return adcLinOn_; }
+  bool setAdcLinearization(bool on);
 
   // vref_sweep / rfb_measure read the unprocessed rows and keep auto range from
   // moving Vref.
@@ -74,6 +78,10 @@ class RangeCompensator {
   size_t calTableRows() const { return static_cast<size_t>(__builtin_popcount(calRowMask_)); }
   size_t calTablePoints() const { return calPoints_; }
   bool calibrated() const { return calTableRows() > 0; }
+  // Rows of the table whose readings gave an ADC correction, and that correction
+  // (kAdcLinParams mV at the interior kAdcLinKnotsMv; all 0 for other rows).
+  size_t adcLinRows() const;
+  const float* adcLinParams(size_t row) const { return row < kRows ? adcLin_[row] : nullptr; }
 
   // The scan path. One pass over a frame is bracketed by beginFrame/endFrame.
   // process() returns what goes on the wire (mV or µS); adcMv, when given,
@@ -93,6 +101,7 @@ class RangeCompensator {
  private:
   void saveSettings();
   void dropCalTable();
+  void rebuildAdcLin();
   void resetWindow(uint32_t nowMs);
 
   Storage* storage_ = nullptr;
@@ -100,6 +109,7 @@ class RangeCompensator {
   bool bypass_ = false;
   RangeMode mode_ = RangeMode::Raw;
   bool leakComp_ = true;
+  bool adcLinOn_ = true;
   float vrefMv_ = 330.0f;
   float rfb_[kRows] = {0};
   float offset_[kRows] = {0};
@@ -109,6 +119,11 @@ class RangeCompensator {
   uint32_t calRowMask_ = 0;
   float calOff_[kRows][kCalTableMaxPoints] = {};
   float calOn_[kRows][kCalTableMaxPoints] = {};
+  // The table through each row's ADC correction, and the correction itself.
+  float calOffLin_[kRows][kCalTableMaxPoints] = {};
+  float calOnLin_[kRows][kCalTableMaxPoints] = {};
+  float adcLin_[kRows][kAdcLinParams] = {};
+  uint32_t adcLinMask_ = 0;
   float leakV13_[kRows] = {0};
   bool leakValid_[kRows] = {false};
 

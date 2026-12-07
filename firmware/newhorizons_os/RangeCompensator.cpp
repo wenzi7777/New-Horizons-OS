@@ -17,6 +17,8 @@ constexpr const char* kModeKey = "rng_mode2";
 constexpr const char* kLegacyModeKey = "rng_mode";
 constexpr const char* kLegacyRefRfbKey = "rng_ref_rfb";
 constexpr const char* kLeakKey = "rng_leak";
+// ADC linearisation from the table (v2.6.2, on unless switched off by set_range adc_lin).
+constexpr const char* kAdcLinKey = "rng_alin";
 constexpr const char* kRfbKey = "rfb_tbl";
 constexpr const char* kRfbStatusKey = "rfb_st";
 // The per-Vref calibration table (v2.6). A blob of another size (another
@@ -65,6 +67,7 @@ void RangeCompensator::begin(Storage& storage) {
   const uint32_t mode = storage.getUInt(kModeKey, 0);
   mode_ = mode <= 2 ? static_cast<RangeMode>(mode) : RangeMode::Raw;
   leakComp_ = storage.getUInt(kLeakKey, 1) != 0;
+  adcLinOn_ = storage.getUInt(kAdcLinKey, 1) != 0;
   // Rfb per row, then the ADC offset per row. A table from before the offsets
   // existed has the wrong length and is ignored (measure again).
   float table[2 * kRows] = {0};
@@ -106,6 +109,7 @@ void RangeCompensator::begin(Storage& storage) {
       memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
       memcpy(calOff_, blob.off, sizeof(calOff_));
       memcpy(calOn_, blob.on, sizeof(calOn_));
+      rebuildAdcLin();
     }
   }
   // Conductance needs the calibration table. Without one -- never measured, or
@@ -125,6 +129,7 @@ void RangeCompensator::saveSettings() {
   }
   storage_->putUInt(kModeKey, static_cast<uint32_t>(mode_));
   storage_->putUInt(kLeakKey, leakComp_ ? 1 : 0);
+  storage_->putUInt(kAdcLinKey, adcLinOn_ ? 1 : 0);
 }
 
 void RangeCompensator::resetWindow(uint32_t nowMs) {
@@ -151,6 +156,40 @@ bool RangeCompensator::setLeakCompensation(bool on) {
   leakComp_ = on;
   saveSettings();
   return true;
+}
+
+bool RangeCompensator::setAdcLinearization(bool on) {
+  if (!enabled_) {
+    return false;
+  }
+  adcLinOn_ = on;
+  saveSettings();
+  return true;
+}
+
+void RangeCompensator::rebuildAdcLin() {
+  adcLinMask_ = 0;
+  for (size_t r = 0; r < kRows; ++r) {
+    float* p = adcLin_[r];
+    const bool ok = (calRowMask_ & (1UL << r)) != 0 &&
+                    adcLinFromTable(calPointsMv_, calOff_[r], calOn_[r], calPoints_, p);
+    if (!ok) {
+      for (size_t j = 0; j < kAdcLinParams; ++j) {
+        p[j] = 0.0f;
+      }
+    }
+    for (size_t i = 0; i < kCalTableMaxPoints; ++i) {
+      calOffLin_[r][i] = ok && i < calPoints_ ? adcLinearMv(calOff_[r][i], p) : calOff_[r][i];
+      calOnLin_[r][i] = ok && i < calPoints_ ? adcLinearMv(calOn_[r][i], p) : calOn_[r][i];
+    }
+    if (ok) {
+      adcLinMask_ |= (1UL << r);
+    }
+  }
+}
+
+size_t RangeCompensator::adcLinRows() const {
+  return static_cast<size_t>(__builtin_popcount(adcLinMask_ & calRowMask_));
 }
 
 void RangeCompensator::setVrefMv(float mv) {
@@ -200,6 +239,7 @@ void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, cons
 void RangeCompensator::dropCalTable() {
   calPoints_ = 0;
   calRowMask_ = 0;
+  adcLinMask_ = 0;
   if (storage_ != nullptr && storage_->prefs().isKey(kCalTableKey)) {
     storage_->prefs().remove(kCalTableKey);
   }
@@ -240,6 +280,7 @@ void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
   memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
   memcpy(calOff_, blob.off, sizeof(calOff_));
   memcpy(calOn_, blob.on, sizeof(calOn_));
+  rebuildAdcLin();
   if (storage_ != nullptr && calRowMask_ != 0) {
     storage_->prefs().putBytes(kCalTableKey, &blob, sizeof(blob));
   }
@@ -287,21 +328,32 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
       framePeakMv_ = rawMv;
     }
   }
+  const bool hasTable = (calRowMask_ & (1UL << row)) != 0;
+  // Conductance reads Vout, B and C through the row's ADC linearisation (all
+  // three or none); raw mV output stays the ADC's own reading.
+  const bool lin = mode_ != RangeMode::Raw && hasTable && adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0;
+  const float* off = lin ? calOffLin_[row] : calOff_[row];
+  const float* on = lin ? calOnLin_[row] : calOn_[row];
+  const float readMv = rawMv;
+  if (lin) {
+    rawMv = adcLinearMv(rawMv, adcLin_[row]);
+  }
   if (colPin == kLeakColumnPin) {
-    // This row, with column 13 itself driven: what its idle self leaks later.
-    leakV13_[row] = rawMv;
+    // This row, with column 13 itself driven: what its idle self leaks later
+    // (kept as read; linearised when it is used).
+    leakV13_[row] = readMv;
     leakValid_[row] = true;
   } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
-    rawMv -= (calRowMask_ & (1UL << row)) != 0
-                 ? leakFromTableMv(leakV13_[row], vrefMv_, calPointsMv_, calOff_[row], calOn_[row], calPoints_)
-                 : leakMv(leakV13_[row], vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
+    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
+    rawMv -= hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_)
+                      : leakMv(v13, vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
   }
   if (mode_ != RangeMode::Raw) {
     // A row without a calibration table has no conductance to report: 0.
-    if ((calRowMask_ & (1UL << row)) == 0) {
+    if (!hasTable) {
       return 0.0f;
     }
-    return conductanceFromTableUs(rawMv, vrefMv_, calPointsMv_, calOff_[row], calOn_[row], calPoints_);
+    return conductanceFromTableUs(rawMv, vrefMv_, calPointsMv_, off, on, calPoints_);
   }
   return rawMv;
 }
@@ -400,6 +452,10 @@ String RangeCompensator::statusJson() const {
   jsonBoolField(out, "auto", autoRange(), first);
   // The mV calibration curves and tare are not applied to conductance.
   jsonBoolField(out, "leak_compensation", leakComp_, first);
+  // ADC linearisation (conductance only): the switch, and the rows whose
+  // table gave a correction.
+  jsonBoolField(out, "adc_linearization", adcLinOn_, first);
+  jsonUnsignedField(out, "adc_lin_rows", adcLinRows(), first);
   jsonUnsignedField(out, "vref_mv", static_cast<uint32_t>(vrefMv_ + 0.5f), first);
   jsonUnsignedField(out, "auto_ceiling_mv", static_cast<uint32_t>(autoCeilingMv_ + 0.5f), first);
   jsonUnsignedField(out, "rfb_known_rows", rfbKnownRows(), first);
