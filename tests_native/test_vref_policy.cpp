@@ -37,9 +37,9 @@ void testLimitAndRequest() {
   assert(kVrefDefaultLimitMv == 700);
   assert(kVrefDefaultLimitMv < kVrefStrapRiskMv);
   assert(kVrefStrapRiskMv == 800);
-  // rfb_measure's top fit point stays below the strap risk whatever the limit.
-  assert(kRfbFitMaxVrefMv < kVrefStrapRiskMv);
-  assert(kRfbFitMaxVrefMv >= kVrefSafeMv);
+  // The strap ceiling while D13 is scanned or unprobed is the default limit.
+  assert(kVrefStrapSafeMv == kVrefDefaultLimitMv);
+  assert(kStrapGpio == 45);
   // The default limit is what a fresh board reads back from clampVrefLimitMv.
   assert(clampVrefLimitMv(kVrefDefaultLimitMv) == kVrefDefaultLimitMv);
   assert(checkVrefRequest(700, kVrefDefaultLimitMv) == VrefRequest::Ok);
@@ -92,6 +92,54 @@ void testPca9536() {
 
 }  // namespace
 
+bool nearMv(uint16_t a, uint16_t b, uint16_t tol) { return (a > b ? a - b : b - a) <= tol; }
+
+void testStrapGuard() {
+  // Nothing conducts: the absolute maximum.
+  assert(strapSafeVrefMv(0.0f) == kVrefAbsoluteMaxMv);
+  // Saturated / unmeasurable: the always-safe ceiling.
+  assert(strapSafeVrefMv(-1.0f) == kVrefStrapSafeMv);
+  // Only the margin (a free D13): 600 x 11 / 1 = 6.6 V -> 2 V.
+  assert(strapSafeVrefMv(kStrapLoadMarginUs) == kVrefAbsoluteMaxMv);
+  // 3 uS: 600 x 13 / 3 = 2600 -> 2 V. 5 uS: 600 x 15 / 5 = 1800 mV.
+  assert(strapSafeVrefMv(3.0f) == kVrefAbsoluteMaxMv);
+  assert(nearMv(strapSafeVrefMv(5.0f), 1800, 1));
+  // 20 uS: 600 x 30 / 20 = 900 mV. 100 uS: 660 -> the 700 mV floor.
+  assert(nearMv(strapSafeVrefMv(20.0f), 900, 1));
+  assert(strapSafeVrefMv(100.0f) == kVrefStrapSafeMv);
+  // Whatever the load, GPIO45 stays at or below the target at the ceiling
+  // (or the ceiling is the always-safe one).
+  for (float g = 0.1f; g < 1000.0f; g *= 1.3f) {
+    const uint16_t mv = strapSafeVrefMv(g);
+    const float pin = static_cast<float>(mv) * g / (g + kStrapPulldownUs);
+    assert(mv == kVrefStrapSafeMv || pin <= kStrapTargetMv + 1.0f);
+    assert(pin < 825.0f || mv == kVrefStrapSafeMv);
+  }
+
+  // Probe arithmetic: one row, Rfb 20k, Vref 500 mV, +10 mV -> 1 uS (+ margin).
+  float released[3] = {500.0f, 500.0f, 500.0f};
+  float driven[3] = {510.0f, 500.0f, 500.0f};
+  float rfb[3] = {20000.0f, 20000.0f, 0.0f};
+  float g = strapLoadUs(released, driven, rfb, 3, 500.0f);
+  assert(g > 1.99f && g < 2.01f);
+  // A row without Rfb is ignored, even if it reads differently.
+  driven[2] = 900.0f;
+  g = strapLoadUs(released, driven, rfb, 3, 500.0f);
+  assert(g > 1.99f && g < 2.01f);
+  // Noise below zero cancels in the sum, never below the margin.
+  driven[0] = 499.0f;
+  driven[1] = 498.0f;
+  g = strapLoadUs(released, driven, rfb, 3, 500.0f);
+  assert(g > kStrapLoadMarginUs - 0.001f && g < kStrapLoadMarginUs + 0.001f);
+  // A saturated row: unmeasurable.
+  driven[1] = 3100.0f;
+  assert(strapLoadUs(released, driven, rfb, 3, 500.0f) < 0.0f);
+  assert(strapSafeVrefMv(strapLoadUs(released, driven, rfb, 3, 500.0f)) == kVrefStrapSafeMv);
+  // Bad input: unmeasurable.
+  assert(strapLoadUs(nullptr, driven, rfb, 3, 500.0f) < 0.0f);
+  assert(strapLoadUs(released, driven, rfb, 3, 0.0f) < 0.0f);
+}
+
 int main() {
   testCodeConversion();
   testLimitAndRequest();
@@ -99,6 +147,7 @@ int main() {
   testReadDecode();
   testWriteEncode();
   testPca9536();
+  testStrapGuard();
   std::cout << "vref policy tests passed\n";
   return 0;
 }

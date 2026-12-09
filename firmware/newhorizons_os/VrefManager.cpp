@@ -128,12 +128,13 @@ bool VrefManager::setVrefMv(uint32_t mv, const char*& error) {
     error = "vref_unavailable";
     return false;
   }
-  switch (checkVrefRequest(mv, limitMv_)) {
+  switch (checkVrefRequest(mv, limitMv())) {
     case VrefRequest::BelowMinimum:
       error = "vref_below_minimum";
       return false;
     case VrefRequest::AboveLimit:
-      error = "vref_above_limit";
+      // Within the operator's limit but above the GPIO45 strap ceiling.
+      error = mv <= limitMv_ ? "vref_above_strap_ceiling" : "vref_above_limit";
       return false;
     case VrefRequest::Ok:
       break;
@@ -164,9 +165,21 @@ void VrefManager::setLimitMv(uint32_t mv) {
   if (storage_ != nullptr) {
     storage_->putUInt(kLimitKey, limitMv_);
   }
-  // Lowering the ceiling below the running Vref pulls it down at once.
-  if (dacOk_ && vrefMv_ > limitMv_) {
-    const uint16_t code = vrefMvToDacCode(limitMv_);
+  clampRunningVref();
+}
+
+void VrefManager::setStrapCeiling(uint16_t mv, const char* state, float loadUs) {
+  strapCeilingMv_ = mv < kVrefStrapSafeMv ? kVrefStrapSafeMv : (mv > kVrefAbsoluteMaxMv ? kVrefAbsoluteMaxMv : mv);
+  strapState_ = state != nullptr ? state : "unverified";
+  strapLoadUs_ = loadUs;
+  clampRunningVref();
+}
+
+// Lowering the ceiling below the running Vref pulls it down at once.
+void VrefManager::clampRunningVref() {
+  const uint16_t ceiling = limitMv();
+  if (dacOk_ && vrefMv_ > ceiling) {
+    const uint16_t code = vrefMvToDacCode(ceiling);
     if (writeDac(code, false)) {
       vrefMv_ = dacCodeToVrefMv(code);
     }
@@ -198,7 +211,18 @@ String VrefManager::statusJson() const {
   jsonBoolField(out, "supported", true, first);
   jsonBoolField(out, "ok", dacOk_, first);
   jsonUnsignedField(out, "mv", vrefMv_, first);
-  jsonUnsignedField(out, "limit_mv", limitMv_, first);
+  jsonUnsignedField(out, "limit_mv", limitMv(), first);
+  jsonUnsignedField(out, "limit_set_mv", limitMv_, first);
+  String strap = "{";
+  bool strapFirst = true;
+  jsonUnsignedField(strap, "gpio", kStrapGpio, strapFirst);
+  jsonStringField(strap, "state", strapState_, strapFirst);
+  jsonUnsignedField(strap, "ceiling_mv", strapCeilingMv_, strapFirst);
+  if (strapLoadUs_ >= 0.0f) {
+    jsonUnsignedField(strap, "load_nS", static_cast<uint32_t>(strapLoadUs_ * 1000.0f + 0.5f), strapFirst);
+  }
+  strap += "}";
+  jsonRawField(out, "strap", strap, first);
   jsonUnsignedField(out, "safe_mv", kVrefSafeMv, first);
   jsonUnsignedField(out, "eeprom_mv", dacCodeToVrefMv(eepromCode_), first);
   jsonBoolField(out, "eeprom_written_at_boot", eepromWritten_, first);
@@ -228,6 +252,8 @@ bool VrefManager::setCalibration(bool, const char*& error) {
   return false;
 }
 void VrefManager::setLimitMv(uint32_t) {}
+void VrefManager::setStrapCeiling(uint16_t, const char*, float) {}
+void VrefManager::clampRunningVref() {}
 void VrefManager::restoreSafeState() {}
 void VrefManager::onShutdown() {}
 String VrefManager::statusJson() const { return "{\"supported\":false}"; }

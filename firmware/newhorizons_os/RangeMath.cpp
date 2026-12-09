@@ -350,8 +350,9 @@ float autoRangeNextVrefMv(const AutoRangeInput& in) {
   return next > in.ceilingMv ? in.ceilingMv : next;
 }
 
-float autoRangeCeilingMv(float limitMv, float floorMv) {
-  float ceiling = limitMv < kAutoRangeMaxVrefMv ? limitMv : kAutoRangeMaxVrefMv;
+float autoRangeCeilingMv(float limitMv, float floorMv, float tableTopMv) {
+  const float top = tableTopMv > 0.0f ? tableTopMv : kAutoRangeMaxVrefMv;
+  float ceiling = limitMv < top ? limitMv : top;
   return ceiling < floorMv ? floorMv : ceiling;
 }
 

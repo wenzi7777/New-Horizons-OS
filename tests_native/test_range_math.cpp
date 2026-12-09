@@ -146,10 +146,15 @@ void testAutoRange() {
   // A lowered limit pulls it down to the ceiling.
   assert(near(autoRangeNextVrefMv(autoIn(740.0f, 0, 0, 900.0f, 0)), 700.0f, 0.01f));
   // The ceiling: the operator's limit, but never the strap risk.
-  assert(near(autoRangeCeilingMv(700.0f, 100.0f), 700.0f, 0.01f));
-  assert(near(autoRangeCeilingMv(2000.0f, 100.0f), kAutoRangeMaxVrefMv, 0.01f));
-  assert(autoRangeCeilingMv(2000.0f, 100.0f) < static_cast<float>(kVrefStrapRiskMv));
-  assert(near(autoRangeCeilingMv(50.0f, 100.0f), 100.0f, 0.01f));
+  assert(near(autoRangeCeilingMv(700.0f, 100.0f, 0.0f), 700.0f, 0.01f));
+  // No table: the fixed ceiling.
+  assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 0.0f), kAutoRangeMaxVrefMv, 0.01f));
+  assert(near(autoRangeCeilingMv(50.0f, 100.0f, 0.0f), 100.0f, 0.01f));
+  // A table: never above its top point (no extrapolated conductance)...
+  assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 700.0f), 700.0f, 0.01f));
+  assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 877.0f), 877.0f, 0.01f));
+  // ...nor above the limit in force (the strap ceiling is part of it).
+  assert(near(autoRangeCeilingMv(700.0f, 100.0f, 877.0f), 700.0f, 0.01f));
 }
 
 AutoRangeInput settleIn(float vref, size_t sat, float peak) {
@@ -235,20 +240,23 @@ void testAutoRangeStaleFrames() {
 
 void testRfbFitTop() {
   const float limit = static_cast<float>(kVrefDefaultLimitMv);
-  const float strap = static_cast<float>(kRfbFitMaxVrefMv);
+  // Strap ceiling while D13 is scanned or not yet probed.
+  const float strap = static_cast<float>(kVrefStrapSafeMv);
   // Small Rfb: 2.6 V / (1 + 5k/10k) = 1733 mV, capped by the 700 mV limit.
   assert(near(rfbFitTopMv(5000.0f, limit, strap), 700.0f, 0.01f));
-  // Operator raised the limit to 2 V: still capped below the 0.8 V strap risk.
-  assert(rfbFitTopMv(5000.0f, 2000.0f, strap) < static_cast<float>(kVrefStrapRiskMv));
+  // Operator raised the limit to 2 V: still capped by the strap ceiling.
   assert(near(rfbFitTopMv(5000.0f, 2000.0f, strap), strap, 0.01f));
   // Large Rfb: the rail wins (2.6 V / (1 + 390k/10k) = 65 mV).
   assert(near(rfbFitTopMv(390000.0f, limit, strap), 65.0f, 0.1f));
   // 47k: 2600 / 5.7 = 456 mV, below every cap.
   assert(near(rfbFitTopMv(47000.0f, 2000.0f, strap), 456.14f, 0.1f));
-  // Whatever the inputs, the top never reaches the strap risk.
+  // D13 free (strap ceiling 2 V): a 19.7k row fits up to the rail limit,
+  // 2600 / 2.97 = 875 mV.
+  assert(near(rfbFitTopMv(19700.0f, 2000.0f, 2000.0f), 875.42f, 0.1f));
+  // Whatever the inputs, the top never exceeds the strap ceiling.
   for (float rfb = 0.0f; rfb <= 200000.0f; rfb += 1000.0f) {
     for (float lim = 330.0f; lim <= 2000.0f; lim += 170.0f) {
-      assert(rfbFitTopMv(rfb, lim, strap) < static_cast<float>(kVrefStrapRiskMv));
+      assert(rfbFitTopMv(rfb, lim, strap) <= strap + 0.01f);
     }
   }
 }

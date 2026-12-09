@@ -158,6 +158,60 @@ bool MatrixScanner::readScannedRows(float* outMv, bool* rowOk, size_t rows, uint
   return true;
 }
 
+bool MatrixScanner::usesColumnPin(uint8_t gpio) const {
+  for (size_t c = 0; c < colCount_; ++c) {
+    if (cols_[c] == gpio) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MatrixScanner::probeColumnPin(uint8_t gpio, float* releasedMv, float* drivenMv, bool* rowOk,
+                                   size_t rows, uint8_t frames) {
+  if (!running_ || !releasedMv || !drivenMv || !rowOk || rows == 0 || rows > rowCount_ ||
+      rows > kRows || frames == 0 || usesColumnPin(gpio)) {
+    return false;
+  }
+  float sumReleased[kRows] = {0};
+  float sumDriven[kRows] = {0};
+  uint8_t goodReleased[kRows] = {0};
+  uint8_t goodDriven[kRows] = {0};
+  setAllColsInactive();
+  digitalWrite(gpio, HIGH);  // released before it becomes an output
+  pinMode(gpio, OUTPUT_OPEN_DRAIN);
+  digitalWrite(gpio, HIGH);
+  for (uint8_t f = 0; f < frames; ++f) {
+    delayMicroseconds(settleUs_);
+    for (size_t r = 0; r < rows; ++r) {
+      bool good = true;
+      const float mv = readCellMv(r, kMaxSensors, &good);
+      if (good) {
+        sumReleased[r] += mv;
+        ++goodReleased[r];
+      }
+    }
+    digitalWrite(gpio, LOW);
+    delayMicroseconds(settleUs_);
+    for (size_t r = 0; r < rows; ++r) {
+      bool good = true;
+      const float mv = readCellMv(r, kMaxSensors, &good);
+      if (good) {
+        sumDriven[r] += mv;
+        ++goodDriven[r];
+      }
+    }
+    digitalWrite(gpio, HIGH);
+  }
+  pinMode(gpio, INPUT);
+  for (size_t r = 0; r < rows; ++r) {
+    rowOk[r] = goodReleased[r] > 0 && goodDriven[r] > 0;
+    releasedMv[r] = goodReleased[r] > 0 ? sumReleased[r] / goodReleased[r] : 0.0f;
+    drivenMv[r] = goodDriven[r] > 0 ? sumDriven[r] / goodDriven[r] : 0.0f;
+  }
+  return true;
+}
+
 // One row's reading for the column currently driven, in mV. cellIndex is the
 // column-major sensor index, for holding the last value over a failed read.
 float MatrixScanner::readCellMv(size_t rowIndex, uint16_t cellIndex, bool* ok) {

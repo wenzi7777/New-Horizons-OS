@@ -102,6 +102,16 @@ class MatrixScanner {
   // which is 8 % of a 98k cell's signal at 100 mV. The median keeps a pressed
   // cell or two out of it. Returns false for bad arguments or no layout.
   bool readScannedRows(float* outMv, bool* rowOk, size_t rows, uint8_t frames);
+  // GPIO45 strap guard (StrapGuard): a pin that is not a scanned column, read
+  // the way the scan reads a column, `frames` times interleaved: every column
+  // released (releasedMv), then `gpio` driven low (drivenMv), row by row. Only
+  // while scanning (the rows must be ADC inputs); `gpio` is left an input.
+  // rowOk[r] false: every read of that row failed. False for bad arguments, a
+  // pin that is a scanned column, or no scan running.
+  bool probeColumnPin(uint8_t gpio, float* releasedMv, float* drivenMv, bool* rowOk, size_t rows,
+                      uint8_t frames);
+  bool usesColumnPin(uint8_t gpio) const;
+  size_t rowCount() const { return rowCount_; }
   void setStreamRawAdc(bool enabled) { streamRawAdc_ = enabled; }
   bool scanDue() const;
   size_t scanIntoPacketPayload(uint8_t* out, size_t capacity, MatrixFrame& frame);

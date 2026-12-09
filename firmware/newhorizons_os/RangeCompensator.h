@@ -63,6 +63,7 @@ class RangeCompensator {
   void clearRfb();
   float rfbOhm(size_t row) const { return row < kRows ? rfb_[row] : 0.0f; }
   float offsetMv(size_t row) const { return row < kRows ? offset_[row] : 0.0f; }
+  RfbRowStatus rfbStatus(size_t row) const { return row < kRows ? status_[row] : RfbRowStatus::Unknown; }
   size_t rfbKnownRows() const;
 
   // rfb_measure's per-Vref table (RangeMath conductanceFromTableUs): the Vref

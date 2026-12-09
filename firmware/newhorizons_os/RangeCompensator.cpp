@@ -378,7 +378,8 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   }
   // Follow whoever else moved Vref (set_vref, a lowered ceiling).
   setVrefMv(static_cast<float>(vref.vrefMv()));
-  autoCeilingMv_ = autoRangeCeilingMv(static_cast<float>(vref.limitMv()), static_cast<float>(kVrefMinMv));
+  autoCeilingMv_ = autoRangeCeilingMv(static_cast<float>(vref.limitMv()), static_cast<float>(kVrefMinMv),
+                                      calPoints_ > 0 ? calPointsMv_[calPoints_ - 1] : 0.0f);
   if (mode_ != RangeMode::Auto || !calibrated()) {
     settling_ = false;
     return;

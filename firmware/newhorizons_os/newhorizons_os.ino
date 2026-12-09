@@ -32,6 +32,7 @@
 #include "PowerGovernor.h"
 #include "RangeCompensator.h"
 #include "VrefManager.h"
+#include "StrapGuard.h"
 #include "BatteryIdReader.h"
 #include "AppGovernor.h"
 #include "HeapWatermark.h"
@@ -100,6 +101,7 @@ nhos::PowerManager power;
 nhos::PowerStateManager powerState;
 nhos::PowerGovernor powerGovernor;
 nhos::VrefManager vref;
+nhos::StrapGuard strapGuard;
 nhos::RangeCompensator range;
 nhos::ImuManager imu;
 nhos::BatteryGaugeManager batteryGauge;
@@ -652,7 +654,10 @@ void sendHeartbeatIfDue() {
 void taskPower() { power.service(millis()); }
 void taskBatteryGauge() { batteryGauge.service(millis()); }
 #if NHOS_BOARD_HAS_DAC_VREF
-void taskRange() { range.service(millis(), vref); }
+void taskRange() {
+  strapGuard.service(millis(), scanner, range, vref);
+  range.service(millis(), vref);
+}
 #endif
 void taskImu() { imu.service(micros()); }
 void taskMagnetometer() { magnetometer.service(micros()); }

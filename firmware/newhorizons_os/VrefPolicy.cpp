@@ -36,6 +36,43 @@ VrefRequest checkVrefRequest(uint32_t requestedMv, uint16_t limitMv) {
   return VrefRequest::Ok;
 }
 
+uint16_t strapSafeVrefMv(float loadUs) {
+  if (loadUs < 0.0f) {
+    return kVrefStrapSafeMv;
+  }
+  if (!(loadUs > 0.0f)) {
+    return kVrefAbsoluteMaxMv;
+  }
+  // GPIO45 = Vref x load / (load + pull-down): solve for Vref at the target.
+  const float mv = kStrapTargetMv * (loadUs + kStrapPulldownUs) / loadUs;
+  if (!(mv > static_cast<float>(kVrefStrapSafeMv))) {
+    return kVrefStrapSafeMv;
+  }
+  if (mv >= static_cast<float>(kVrefAbsoluteMaxMv)) {
+    return kVrefAbsoluteMaxMv;
+  }
+  return static_cast<uint16_t>(mv);
+}
+
+float strapLoadUs(const float* releasedMv, const float* drivenMv, const float* rfbOhm, size_t rows,
+                  float vrefMv) {
+  if (!releasedMv || !drivenMv || !rfbOhm || !(vrefMv > 0.0f)) {
+    return -1.0f;
+  }
+  float sum = 0.0f;
+  for (size_t r = 0; r < rows; ++r) {
+    if (!(rfbOhm[r] > 0.0f)) {
+      continue;
+    }
+    if (drivenMv[r] >= kStrapSaturationMv) {
+      return -1.0f;
+    }
+    // TIA: Vout - Vref = Rfb x G x Vref (D13 at 0 V, the row at Vref).
+    sum += (drivenMv[r] - releasedMv[r]) / (rfbOhm[r] * vrefMv) * 1.0e6f;
+  }
+  return (sum > 0.0f ? sum : 0.0f) + kStrapLoadMarginUs;
+}
+
 bool dacEepromNeedsWrite(uint16_t eepromCode) {
   return eepromCode != vrefMvToDacCode(kVrefSafeMv);
 }

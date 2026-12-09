@@ -158,8 +158,10 @@ static constexpr uint32_t kAutoRangeSettleMs = 1500;
 // Vref reaches the amplifiers through R1 1k + C2 100 nF (tau 100 us): after a
 // change the scan waits this long (10 tau, under 0.1 mV left of a 700 mV step).
 static constexpr uint32_t kVrefSettleUs = 1000;
-// Auto range's own ceiling, whatever limit the operator set: kept below the
-// GPIO45 strap risk (about 0.8 V), the same top rfb_measure fits up to.
+// Auto range's ceiling with no calibration table to go by. With a table, auto
+// range goes no higher than its top point: conductance above it would be
+// extrapolated. The limit in force (VrefManager::limitMv) already holds the
+// GPIO45 strap ceiling.
 static constexpr float kAutoRangeMaxVrefMv = 750.0f;
 static constexpr float kAutoRangeSoftFloorMv = 150.0f;
 
@@ -212,8 +214,9 @@ struct AutoRangePeakWindow {
   float peakMv() const { return current > previous ? current : previous; }
 };
 
-// min(operator limit, kAutoRangeMaxVrefMv), and never below the floor.
-float autoRangeCeilingMv(float limitMv, float floorMv);
+// min(limit in force, table top -- kAutoRangeMaxVrefMv when tableTopMv <= 0),
+// and never below the floor.
+float autoRangeCeilingMv(float limitMv, float floorMv, float tableTopMv);
 
 // Auto range acts on the last frame's saturation mask only while frames keep
 // coming: once the scan has stopped (or stalled) for this long the mask is
@@ -255,8 +258,8 @@ size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_
                       uint8_t* out, size_t capacity);
 
 // rfb_measure: the highest Vref of the fit. Where the largest Rfb stays off the
-// rail (about 2.6 V out), but never above the operator's limit nor at or above
-// strapCeilingMv (GPIO45 strap: Vref must stay below about 0.8 V).
+// rail (about 2.6 V out), but never above the limit in force nor above
+// strapCeilingMv (VrefManager::strapCeilingMv, the GPIO45 strap guard).
 float rfbFitTopMv(float biggestRfbOhm, float limitMv, float strapCeilingMv);
 
 }  // namespace nhos

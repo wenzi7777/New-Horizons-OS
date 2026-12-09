@@ -1,0 +1,83 @@
+#include "StrapGuard.h"
+
+#include "BoardConfig.h"
+#include "MatrixScanner.h"
+#include "RangeCompensator.h"
+#include "VrefManager.h"
+#include "VrefPolicy.h"
+
+namespace nhos {
+
+void StrapGuard::beforeColumnSelected(VrefManager& vref) {
+  vref.setStrapCeiling(kVrefStrapSafeMv, "column_selected", -1.0f);
+}
+
+#if NHOS_BOARD_HAS_DAC_VREF
+
+void StrapGuard::service(uint32_t nowMs, MatrixScanner& scanner, const RangeCompensator& range,
+                         VrefManager& vref) {
+  if (!vref.available()) {
+    return;
+  }
+  if (scanner.usesColumnPin(kStrapGpio)) {
+    haveGood_ = false;
+    vref.setStrapCeiling(kVrefStrapSafeMv, "column_selected", -1.0f);
+    return;
+  }
+  if (vref.operatorLimitMv() <= kVrefStrapSafeMv) {
+    haveGood_ = false;  // nothing to allow: no probe, no cost
+    vref.setStrapCeiling(kVrefStrapSafeMv, "not_needed", -1.0f);
+    return;
+  }
+  if (haveGood_ && nowMs - lastProbeMs_ < kProbeIntervalMs) {
+    return;
+  }
+  lastProbeMs_ = nowMs;
+
+  const size_t rows = scanner.rowCount();
+  float rfb[kRows] = {0};
+  bool verifiable = scanner.active() && rows > 0 && rows <= kRows;
+  for (size_t r = 0; verifiable && r < rows; ++r) {
+    switch (range.rfbStatus(r)) {
+      case RfbRowStatus::Ok:
+        rfb[r] = range.rfbOhm(r);
+        verifiable = rfb[r] > 0.0f;
+        break;
+      case RfbRowStatus::NoFeedback:
+      case RfbRowStatus::Open:
+        break;  // no Rfb: the row's input is not held at Vref
+      default:
+        verifiable = false;  // never measured, or unreadable: cannot vouch for it
+        break;
+    }
+  }
+  float released[kRows] = {0};
+  float driven[kRows] = {0};
+  bool ok[kRows] = {false};
+  bool probed = verifiable && scanner.probeColumnPin(kStrapGpio, released, driven, ok, rows, kProbeFrames);
+  for (size_t r = 0; probed && r < rows; ++r) {
+    if (rfb[r] > 0.0f && !ok[r]) {
+      probed = false;  // ADC2 lost to Wi-Fi on a row that counts
+    }
+  }
+  if (!probed) {
+    if (!verifiable || !haveGood_ || nowMs - lastGoodMs_ > kStaleMs) {
+      haveGood_ = false;
+      vref.setStrapCeiling(kVrefStrapSafeMv, "unverified", -1.0f);
+    }
+    return;
+  }
+  const float load = strapLoadUs(released, driven, rfb, rows, static_cast<float>(vref.vrefMv()));
+  const uint16_t ceiling = strapSafeVrefMv(load);
+  haveGood_ = true;
+  lastGoodMs_ = nowMs;
+  vref.setStrapCeiling(ceiling, ceiling >= kVrefAbsoluteMaxMv ? "clear" : "loaded", load);
+}
+
+#else
+
+void StrapGuard::service(uint32_t, MatrixScanner&, const RangeCompensator&, VrefManager&) {}
+
+#endif
+
+}  // namespace nhos

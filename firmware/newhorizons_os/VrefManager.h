@@ -27,7 +27,16 @@ class VrefManager {
   bool setCalibration(bool on, const char*& error);
   // Operator ceiling for set_vref; persisted, clamped to the policy range.
   void setLimitMv(uint32_t mv);
-  uint16_t limitMv() const { return limitMv_; }
+  // The ceiling in force: the operator's, or the GPIO45 strap ceiling when that
+  // is lower. Every check (set_vref, auto range, rfb_measure, sweeps) uses this.
+  uint16_t limitMv() const { return limitMv_ < strapCeilingMv_ ? limitMv_ : strapCeilingMv_; }
+  uint16_t operatorLimitMv() const { return limitMv_; }
+  // StrapGuard's verdict (VrefPolicy.h): the highest Vref a reset can survive
+  // with what is on D13 now, why, and the measured load (-1 = none / unbounded).
+  // A ceiling below the running Vref pulls it down at once. Not persisted:
+  // every boot starts at kVrefStrapSafeMv until the guard has probed.
+  void setStrapCeiling(uint16_t mv, const char* state, float loadUs);
+  uint16_t strapCeilingMv() const { return strapCeilingMv_; }
   uint16_t vrefMv() const { return vrefMv_; }
   bool calibrationOn() const { return calibrationOn_; }
 
@@ -42,6 +51,7 @@ class VrefManager {
   bool readDac(Mcp4725Read& out);
   bool writeDac(uint16_t code, bool persist);
   bool setPcaOutput(bool on);
+  void clampRunningVref();
   static void onShutdown();
 
   Storage* storage_ = nullptr;
@@ -52,6 +62,9 @@ class VrefManager {
   bool calibrationOn_ = false;
   uint16_t vrefMv_ = kVrefSafeMv;
   uint16_t limitMv_ = kVrefDefaultLimitMv;
+  uint16_t strapCeilingMv_ = kVrefStrapSafeMv;
+  const char* strapState_ = "unverified";
+  float strapLoadUs_ = -1.0f;
   uint16_t bootEepromCode_ = 0;
   uint16_t eepromCode_ = 0;
   const char* lastError_ = "";

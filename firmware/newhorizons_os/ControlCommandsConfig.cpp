@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include "BoardConfig.h"
+#include "StrapGuard.h"
 #include "Config.h"
 #include "BatteryStatusJsonMerge.h"
 #include "ActionButtonPolicy.h"
@@ -375,6 +376,21 @@ String ControlServer::cmdSetMatrixLayout(const CommandContext& ctx) {
   uint8_t cols[kCols];
   size_t rowCount = extractArray(request, "analog_pins", rows, kRows);
   size_t colCount = extractArray(request, "select_pins", cols, kCols);
+#if NHOS_BOARD_HAS_DAC_VREF
+  // D13 (GPIO45) about to be scanned: Vref comes down to the strap-safe
+  // ceiling before the first frame drives it (StrapGuard).
+  if (vref_ && vref_->available()) {
+    for (size_t i = 0; i < colCount && i < kCols; ++i) {
+      if (cols[i] == kStrapGpio) {
+        StrapGuard::beforeColumnSelected(*vref_);
+        if (range_) {
+          range_->setVrefMv(static_cast<float>(vref_->vrefMv()));
+        }
+        break;
+      }
+    }
+  }
+#endif
   if (!scanner_->setLayout(rows, rowCount, cols, colCount)) {
     return error(cmd, "matrix_layout_invalid");
   }
@@ -1169,9 +1185,9 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   size_t fitPoints = 0;
   bool fitted_points = false;
   if (good && biggest > 0.0f) {
-    // Never at or above the GPIO45 strap risk, whatever limit the operator set.
+    // Never above the GPIO45 strap ceiling, whatever limit the operator set.
     const float top = rfbFitTopMv(biggest, static_cast<float>(vref_->limitMv()),
-                                  static_cast<float>(kRfbFitMaxVrefMv));
+                                  static_cast<float>(vref_->strapCeilingMv()));
     const int highMv = static_cast<int>(top);
     if (highMv - static_cast<int>(kVrefMinMv) >= 100) {
       for (size_t i = 0; i < kGridPoints && kGridMv[i] <= highMv; ++i) {

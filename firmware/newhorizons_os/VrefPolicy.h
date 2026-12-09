@@ -24,12 +24,45 @@ static constexpr uint16_t kVrefStrapRiskMv = 800;
 // operator may raise it, never above kVrefAbsoluteMaxMv, but accepts the
 // reset-strap risk by doing so.
 static constexpr uint16_t kVrefDefaultLimitMv = 700;
-// rfb_measure's highest fit point, whatever the limit: below the strap risk.
-static constexpr uint16_t kRfbFitMaxVrefMv = 750;
 static constexpr uint16_t kVrefAbsoluteMaxMv = 2000;
 // DAC full scale: the MCP4725's reference is its supply.
 static constexpr uint16_t kDacSupplyMv = 3300;
 static constexpr uint16_t kDacMaxCode = 4095;
+
+// ---- GPIO45 strap guard ---------------------------------------------------
+// GPIO45 is column D13. A reset (planned or not) samples it while every column
+// floats, so what decides the strap is the hardware at that instant: the
+// cells on D13 pull it toward Vref (each row's TIA holds its input there),
+// R27 100k pulls it down. Two cases are safe whatever the reset:
+//   - D13 is a scanned column: Vref stays at or below kVrefStrapSafeMv, so
+//     GPIO45 can never rise past it;
+//   - D13 is not scanned and nothing on it conducts (strap probe, StrapGuard):
+//     then Vref may go up to where GPIO45 would still float at
+//     kStrapTargetMv with the measured load, kVrefAbsoluteMaxMv at most.
+static constexpr uint8_t kStrapGpio = 45;
+static constexpr uint16_t kVrefStrapSafeMv = kVrefDefaultLimitMv;
+static constexpr float kStrapPulldownUs = 10.0f;  // R27 100k
+// Well below the ESP32-S3's VIL (0.25 x 3.3 V = 0.825 V): margin for DAC, rail
+// and probe error.
+static constexpr float kStrapTargetMv = 600.0f;
+// Added to every measured load: the probe's own uncertainty (noise summed over
+// 14 rows at the lowest Vref, and a cell that moves between two probes).
+static constexpr float kStrapLoadMarginUs = 1.0f;
+// A probed row at or above this reads as saturated (RangeMath kSaturationMv).
+static constexpr float kStrapSaturationMv = 3000.0f;
+
+// Highest Vref at which a floating GPIO45 stays at kStrapTargetMv with loadUs
+// (cells from TIA-held rows to D13), clamped to
+// [kVrefStrapSafeMv, kVrefAbsoluteMaxMv]. A negative load means "unbounded".
+uint16_t strapSafeVrefMv(float loadUs);
+
+// The load on D13 from one probe: per row the reading with D13 driven low minus
+// the reading with it released, divided by Rfb x Vref. Rows with rfbOhm <= 0
+// are left out (no feedback: no virtual ground, nothing holds them at Vref).
+// The signed sum over rows (noise cancels), never below 0, plus the margin.
+// Returns -1 when a probed row is saturated (the load is too big to measure).
+float strapLoadUs(const float* releasedMv, const float* drivenMv, const float* rfbOhm, size_t rows,
+                  float vrefMv);
 
 uint16_t vrefMvToDacCode(uint16_t mv);
 uint16_t dacCodeToVrefMv(uint16_t code);
