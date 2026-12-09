@@ -24,7 +24,16 @@ void StrapGuard::service(uint32_t nowMs, MatrixScanner& scanner, const RangeComp
     vref.setStrapCeiling(kVrefStrapSafeMv, "column_selected", -1.0f);
     return;
   }
-  if (vref.operatorLimitMv() <= kVrefStrapSafeMv) {
+  // rfb_measure / vref_sweep own the front end: the scan is paused and the
+  // calibration switch moves, so nothing could be probed. The verdict from
+  // before holds (D13 is not scanned, and nothing on it changes the table's
+  // own readings); dropping to 700 mV would cut a measurement above it short.
+  if (range.bypassed()) {
+    return;
+  }
+  // Auto range uses whatever the strap allows (v2.9); manual Vref only past
+  // 700 mV when the operator's limit is.
+  if (!vref.autoRange() && vref.operatorLimitMv() <= kVrefStrapSafeMv) {
     haveGood_ = false;  // nothing to allow: no probe, no cost
     vref.setStrapCeiling(kVrefStrapSafeMv, "not_needed", -1.0f);
     return;

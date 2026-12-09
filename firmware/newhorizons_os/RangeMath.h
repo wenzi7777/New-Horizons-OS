@@ -52,7 +52,23 @@ float conductanceUs(float voutMv, float vrefMv, float rfbOhm, float offsetMv = 0
 // within +-6 % from 150 mV up on both boards, 4.7k-197k). Readings at or below
 // B are no signal (0); a table with no usable span (C - B under
 // kCalTableMinSpanMv) gives 0 as well. pointsMv must ascend.
-static constexpr size_t kCalTableMaxPoints = 10;
+static constexpr size_t kCalTableMaxPoints = 12;
+// The 10k reading C is trusted up to here; above it the op-amp nears the rail
+// and the ADC bends (rfb_measure used to stop the table where the largest Rfb
+// put C at this level).
+static constexpr float kCalOnLinearMaxMv = 2600.0f;
+// The table's top (and auto range's) never goes above this (kVrefAbsoluteMaxMv).
+static constexpr float kCalTableMaxTopMv = 2000.0f;
+// C where it is past kCalOnLinearMaxMv (from about 1 V for Rfb 20k): the DAC and
+// the op-amp are linear, so C is a straight line in Vref. A least-squares line
+// through the highest kCalOnExtrapFitPoints trusted C points (at least
+// kCalOnExtrapMinPoints of them) fills in every point above them; onMv is
+// rewritten in place and extrapMask gets one bit per filled-in point. False
+// when the row cannot be extrapolated: too few trusted points, or an untrusted
+// point below a trusted one (something other than the rail).
+static constexpr size_t kCalOnExtrapMinPoints = 3;
+static constexpr size_t kCalOnExtrapFitPoints = 4;
+bool extrapolateCalOn(const float* pointsMv, float* onMv, size_t count, uint16_t& extrapMask);
 static constexpr float kCalTableMinSpanMv = 5.0f;
 float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, const float* offMv,
                              const float* onMv, size_t count);
@@ -95,8 +111,9 @@ extern const float kAdcLinKnotsMv[kAdcLinKnots];
 static constexpr size_t kAdcLinMinPoints = 5;
 static constexpr float kAdcLinMaxMv = 25.0f;
 static constexpr float kAdcLinRidge = 0.01f;
+// onSkipMask: C points left out of the fit (extrapolated ones say nothing about the ADC).
 bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onMv, size_t count,
-                     float* paramsOut);
+                     float* paramsOut, uint16_t onSkipMask = 0);
 // g(mv) = mv + h(mv); h = 0 at and beyond the end knots. params: kAdcLinParams values.
 float adcLinearMv(float mv, const float* params);
 
@@ -159,9 +176,9 @@ static constexpr uint32_t kAutoRangeSettleMs = 1500;
 // change the scan waits this long (10 tau, under 0.1 mV left of a 700 mV step).
 static constexpr uint32_t kVrefSettleUs = 1000;
 // Auto range's ceiling with no calibration table to go by. With a table, auto
-// range goes no higher than its top point: conductance above it would be
-// extrapolated. The limit in force (VrefManager::limitMv) already holds the
-// GPIO45 strap ceiling.
+// range goes no higher than its top point (conductance above it would be
+// extrapolated) and no higher than the GPIO45 strap ceiling; the operator's
+// limit is for manual Vref only (v2.9).
 static constexpr float kAutoRangeMaxVrefMv = 750.0f;
 static constexpr float kAutoRangeSoftFloorMv = 150.0f;
 
@@ -214,9 +231,9 @@ struct AutoRangePeakWindow {
   float peakMv() const { return current > previous ? current : previous; }
 };
 
-// min(limit in force, table top -- kAutoRangeMaxVrefMv when tableTopMv <= 0),
+// min(strap ceiling, table top -- kAutoRangeMaxVrefMv when tableTopMv <= 0),
 // and never below the floor.
-float autoRangeCeilingMv(float limitMv, float floorMv, float tableTopMv);
+float autoRangeCeilingMv(float strapCeilingMv, float floorMv, float tableTopMv);
 
 // Auto range acts on the last frame's saturation mask only while frames keep
 // coming: once the scan has stopped (or stalled) for this long the mask is
@@ -257,9 +274,10 @@ struct ReadingMean {
 size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_t saturatedRows,
                       uint8_t* out, size_t capacity);
 
-// rfb_measure: the highest Vref of the fit. Where the largest Rfb stays off the
-// rail (about 2.6 V out), but never above the limit in force nor above
-// strapCeilingMv (VrefManager::strapCeilingMv, the GPIO45 strap guard).
-float rfbFitTopMv(float biggestRfbOhm, float limitMv, float strapCeilingMv);
+// rfb_measure: the table's top point, as high as the GPIO45 strap ceiling
+// allows (VrefManager::strapCeilingMv), kCalTableMaxTopMv at most. C past the
+// rail there is extrapolated (extrapolateCalOn), so the largest Rfb no longer
+// sets the top (v2.9).
+float calTableTopMv(float strapCeilingMv);
 
 }  // namespace nhos

@@ -9,8 +9,9 @@ class RangeCompensator;
 class VrefManager;
 
 // v2.0.F: keeps VrefManager's strap ceiling (VrefPolicy.h, "GPIO45 strap
-// guard") true to the hardware. D13 scanned -> 700 mV. D13 not scanned and the
-// operator allows more than 700 mV -> every kProbeIntervalMs the cells on D13
+// guard") true to the hardware. D13 scanned -> 700 mV. D13 not scanned and
+// either auto range on or the operator allowing more than 700 mV -> every
+// kProbeIntervalMs the cells on D13
 // are measured (MatrixScanner::probeColumnPin) and the ceiling set to the
 // highest Vref a reset survives with that load. Anything it cannot verify
 // (no scan, a row with an unknown Rfb, failed reads for too long) -> 700 mV.

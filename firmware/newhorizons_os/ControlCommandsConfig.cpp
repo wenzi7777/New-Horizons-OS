@@ -1091,7 +1091,9 @@ struct RfbPass {
 
 static bool measureRfbPass(VrefManager& vref, MatrixScanner& scanner, size_t rows, uint8_t samples,
                            int vrefMv, RfbPass& pass, const char*& failure) {
-  if (!vref.setVrefMv(static_cast<uint32_t>(vrefMv), failure)) {
+  // Bound by the strap ceiling only: the table also serves auto range, which
+  // the operator's limit does not cap (v2.9).
+  if (!vref.setVrefMv(static_cast<uint32_t>(vrefMv), failure, true)) {
     return false;
   }
   for (int waited = 0; waited < 60; waited += 20) {
@@ -1170,11 +1172,12 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   }
 
   // The fit and the calibration table: a fixed grid of Vref points, denser at
-  // the low end where the ADC's and the DAC's errors change fastest, up to as
-  // high as the biggest Rfb allows (that top itself is the last point when it
-  // falls between the grid's). The same off / on readings give the Rfb fit and,
-  // kept per point, the table conductance is computed from.
-  static const int kGridMv[] = {100, 125, 150, 200, 250, 330, 450, 550, 700};
+  // the low end where the ADC's and the DAC's errors change fastest, up to the
+  // GPIO45 strap ceiling (that top itself is the last point when it falls
+  // between the grid's). The same off / on readings give the Rfb fit and, kept
+  // per point, the table conductance is computed from. Up to 700 mV the grid is
+  // what it was before v2.9; C past the rail higher up is extrapolated per row.
+  static const int kGridMv[] = {100, 125, 150, 200, 250, 330, 450, 550, 700, 1000, 1400};
   constexpr size_t kGridPoints = sizeof(kGridMv) / sizeof(kGridMv[0]);
   static_assert(kGridPoints < kCalTableMaxPoints, "room for the top point");
   float rfb[kRows] = {0};
@@ -1185,9 +1188,8 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   size_t fitPoints = 0;
   bool fitted_points = false;
   if (good && biggest > 0.0f) {
-    // Never above the GPIO45 strap ceiling, whatever limit the operator set.
-    const float top = rfbFitTopMv(biggest, static_cast<float>(vref_->limitMv()),
-                                  static_cast<float>(vref_->strapCeilingMv()));
+    // As high as the GPIO45 strap ceiling allows, whatever limit the operator set.
+    const float top = calTableTopMv(static_cast<float>(vref_->strapCeilingMv()));
     const int highMv = static_cast<int>(top);
     if (highMv - static_cast<int>(kVrefMinMv) >= 100) {
       for (size_t i = 0; i < kGridPoints && kGridMv[i] <= highMv; ++i) {
@@ -1234,6 +1236,7 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     tableOn[i] = pass[i].on;
   }
   bool tableRow[kRows] = {false};
+  uint16_t onExtrap[kRows] = {0};
   for (size_t r = 0; r < rows; ++r) {
     float result = 0.0f;
     float rowOffset = 0.0f;
@@ -1247,9 +1250,23 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
         offs[i] = pass[i].off[r];
         ons[i] = pass[i].on[r];
       }
-      result = rfbFromPoints(pointMv, offs, ons, fitPoints, &rowOffset);
-      // The table is kept only for a fitted row that stays off the rail at every point.
+      // C past the rail at the top points: filled in along C's straight line.
+      // The fit uses only the points C was really read at.
+      uint16_t mask = 0;
+      const bool extrapolated = extrapolateCalOn(pointMv, ons, fitPoints, mask);
+      size_t readPoints = fitPoints;
+      while (readPoints > 0 && (mask & (1u << (readPoints - 1))) != 0) {
+        --readPoints;
+      }
+      result = extrapolated ? rfbFromPoints(pointMv, offs, ons, readPoints, &rowOffset) : 0.0f;
+      // The table is kept for a fitted row whose C stays off the rail at enough points.
       tableRow[r] = result > 0.0f;
+      if (tableRow[r]) {
+        onExtrap[r] = mask;
+        for (size_t i = 0; i < fitPoints; ++i) {
+          pass[i].on[r] = ons[i];  // the table keeps the filled-in C
+        }
+      }
     }
     // A row the two points cannot resolve keeps the single-point value rather
     // than none; the method field says which it is.
@@ -1285,11 +1302,16 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     rowsJson += ",\"rfb_ohm\":" + String(static_cast<unsigned long>(result + 0.5f));
     rowsJson += ",\"offset_mv\":" + String(rowOffset, 1);
     rowsJson += ",\"method\":\"" + String(adcFailed ? "none" : (resolved ? "fit" : "single")) + "\"";
+    if (tableRow[r] && onExtrap[r] != 0) {
+      // C was read up to the point before this one and extrapolated from here.
+      const unsigned firstExtrap = static_cast<unsigned>(__builtin_ctz(onExtrap[r]));
+      rowsJson += ",\"c_extrapolated_from_mv\":" + String(static_cast<unsigned>(pointMv[firstExtrap] + 0.5f));
+    }
     rowsJson += ",\"status\":\"" + String(status) + "\"}";
   }
   rowsJson += "]";
   range_->setRfbTable(rfb, offset, rowStatus, rows);
-  range_->setCalTable(pointMv, fitted_points ? fitPoints : 0, tableOff, tableOn, tableRow, rows);
+  range_->setCalTable(pointMv, fitted_points ? fitPoints : 0, tableOff, tableOn, tableRow, rows, onExtrap);
   if (range_->mode() != RangeMode::Raw && !range_->calibrated()) {
     // Nothing calibrated any more: conductance has nothing to stand on.
     const bool wasAuto = range_->mode() == RangeMode::Auto;

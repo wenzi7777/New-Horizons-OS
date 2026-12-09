@@ -123,18 +123,19 @@ void VrefManager::begin(Storage& storage) {
   esp_register_shutdown_handler(&VrefManager::onShutdown);
 }
 
-bool VrefManager::setVrefMv(uint32_t mv, const char*& error) {
+bool VrefManager::setVrefMv(uint32_t mv, const char*& error, bool strapOnly) {
   if (!dacOk_) {
     error = "vref_unavailable";
     return false;
   }
-  switch (checkVrefRequest(mv, limitMv())) {
+  const uint16_t ceiling = strapOnly ? strapCeilingMv_ : ceilingMv();
+  switch (checkVrefRequest(mv, ceiling)) {
     case VrefRequest::BelowMinimum:
       error = "vref_below_minimum";
       return false;
     case VrefRequest::AboveLimit:
-      // Within the operator's limit but above the GPIO45 strap ceiling.
-      error = mv <= limitMv_ ? "vref_above_strap_ceiling" : "vref_above_limit";
+      // Within the operator's limit (or not bound by it) but above the GPIO45 strap ceiling.
+      error = (strapOnly || autoRange_ || mv <= limitMv_) ? "vref_above_strap_ceiling" : "vref_above_limit";
       return false;
     case VrefRequest::Ok:
       break;
@@ -168,6 +169,14 @@ void VrefManager::setLimitMv(uint32_t mv) {
   clampRunningVref();
 }
 
+void VrefManager::setAutoRange(bool on) {
+  if (autoRange_ == on) {
+    return;
+  }
+  autoRange_ = on;
+  clampRunningVref();  // leaving auto range: back within the operator's limit
+}
+
 void VrefManager::setStrapCeiling(uint16_t mv, const char* state, float loadUs) {
   strapCeilingMv_ = mv < kVrefStrapSafeMv ? kVrefStrapSafeMv : (mv > kVrefAbsoluteMaxMv ? kVrefAbsoluteMaxMv : mv);
   strapState_ = state != nullptr ? state : "unverified";
@@ -177,7 +186,7 @@ void VrefManager::setStrapCeiling(uint16_t mv, const char* state, float loadUs) 
 
 // Lowering the ceiling below the running Vref pulls it down at once.
 void VrefManager::clampRunningVref() {
-  const uint16_t ceiling = limitMv();
+  const uint16_t ceiling = ceilingMv();
   if (dacOk_ && vrefMv_ > ceiling) {
     const uint16_t code = vrefMvToDacCode(ceiling);
     if (writeDac(code, false)) {
@@ -213,6 +222,9 @@ String VrefManager::statusJson() const {
   jsonUnsignedField(out, "mv", vrefMv_, first);
   jsonUnsignedField(out, "limit_mv", limitMv(), first);
   jsonUnsignedField(out, "limit_set_mv", limitMv_, first);
+  // What Vref must stay within now: the strap ceiling in auto range, limit_mv otherwise.
+  jsonUnsignedField(out, "ceiling_mv", ceilingMv(), first);
+  jsonBoolField(out, "auto_range", autoRange_, first);
   String strap = "{";
   bool strapFirst = true;
   jsonUnsignedField(strap, "gpio", kStrapGpio, strapFirst);
@@ -243,7 +255,7 @@ bool VrefManager::readDac(Mcp4725Read&) { return false; }
 bool VrefManager::writeDac(uint16_t, bool) { return false; }
 bool VrefManager::setPcaOutput(bool) { return false; }
 void VrefManager::begin(Storage&) {}
-bool VrefManager::setVrefMv(uint32_t, const char*& error) {
+bool VrefManager::setVrefMv(uint32_t, const char*& error, bool) {
   error = "vref_unsupported";
   return false;
 }
@@ -252,6 +264,7 @@ bool VrefManager::setCalibration(bool, const char*& error) {
   return false;
 }
 void VrefManager::setLimitMv(uint32_t) {}
+void VrefManager::setAutoRange(bool) {}
 void VrefManager::setStrapCeiling(uint16_t, const char*, float) {}
 void VrefManager::clampRunningVref() {}
 void VrefManager::restoreSafeState() {}

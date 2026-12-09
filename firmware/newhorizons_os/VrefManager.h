@@ -22,8 +22,10 @@ class VrefManager {
   bool available() const { return dacOk_; }
   bool calibrationAvailable() const { return pcaOk_; }
 
-  // Vref goes to the DAC register only, never to the EEPROM.
-  bool setVrefMv(uint32_t mv, const char*& error);
+  // Vref goes to the DAC register only, never to the EEPROM. Checked against
+  // ceilingMv(); strapOnly checks the GPIO45 strap ceiling alone (rfb_measure:
+  // its table serves auto range too, which the operator's limit does not cap).
+  bool setVrefMv(uint32_t mv, const char*& error, bool strapOnly = false);
   bool setCalibration(bool on, const char*& error);
   // Operator ceiling for set_vref; persisted, clamped to the policy range.
   void setLimitMv(uint32_t mv);
@@ -31,6 +33,13 @@ class VrefManager {
   // is lower. Every check (set_vref, auto range, rfb_measure, sweeps) uses this.
   uint16_t limitMv() const { return limitMv_ < strapCeilingMv_ ? limitMv_ : strapCeilingMv_; }
   uint16_t operatorLimitMv() const { return limitMv_; }
+  // Auto range runs (RangeCompensator::service keeps this in step): it may use
+  // everything the strap ceiling allows, whatever the operator's limit (v2.9).
+  void setAutoRange(bool on);
+  bool autoRange() const { return autoRange_; }
+  // What any Vref must stay within right now: the strap ceiling in auto range,
+  // limitMv() otherwise.
+  uint16_t ceilingMv() const { return autoRange_ ? strapCeilingMv_ : limitMv(); }
   // StrapGuard's verdict (VrefPolicy.h): the highest Vref a reset can survive
   // with what is on D13 now, why, and the measured load (-1 = none / unbounded).
   // A ceiling below the running Vref pulls it down at once. Not persisted:
@@ -64,6 +73,7 @@ class VrefManager {
   uint16_t limitMv_ = kVrefDefaultLimitMv;
   uint16_t strapCeilingMv_ = kVrefStrapSafeMv;
   const char* strapState_ = "unverified";
+  bool autoRange_ = false;
   float strapLoadUs_ = -1.0f;
   uint16_t bootEepromCode_ = 0;
   uint16_t eepromCode_ = 0;

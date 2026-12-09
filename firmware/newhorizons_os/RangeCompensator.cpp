@@ -2,6 +2,8 @@
 
 #include <Preferences.h>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "BoardConfig.h"
 #include "JsonUtils.h"
@@ -24,6 +26,7 @@ constexpr const char* kRfbStatusKey = "rfb_st";
 // The per-Vref calibration table (v2.6). A blob of another size (another
 // version or board) is ignored: the device is then uncalibrated.
 constexpr const char* kCalTableKey = "rng_ctbl";
+// v2.9: 12 points (up to 2000 mV) and, per row, which C points were extrapolated.
 struct CalTableBlob {
   uint8_t version;
   uint8_t points;
@@ -33,9 +36,23 @@ struct CalTableBlob {
   float pointsMv[kCalTableMaxPoints];
   float off[kRows][kCalTableMaxPoints];
   float on[kRows][kCalTableMaxPoints];
+  uint16_t onExtrap[kRows];
 };
-constexpr uint8_t kCalTableVersion = 1;
-// One staging copy for load and save (about 1.1 KB; kept off the task stacks).
+constexpr uint8_t kCalTableVersion = 2;
+// v2.6-v2.8: 10 points, no extrapolation. Loaded into the v2 layout.
+constexpr size_t kCalTableV1Points = 10;
+struct CalTableBlobV1 {
+  uint8_t version;
+  uint8_t points;
+  uint8_t rows;
+  uint8_t reserved;
+  uint32_t rowMask;
+  float pointsMv[kCalTableV1Points];
+  float off[kRows][kCalTableV1Points];
+  float on[kRows][kCalTableV1Points];
+};
+static_assert(kCalTableV1Points <= kCalTableMaxPoints, "a v1 table fits the v2 layout");
+// One staging copy for load and save (about 1.5 KB; kept off the task stacks).
 CalTableBlob gCalBlob;
 constexpr uint32_t kAutoStepMinMs = 400;
 static_assert(kRows <= 32, "the saturation mask is one bit per row");
@@ -96,9 +113,31 @@ void RangeCompensator::begin(Storage& storage) {
   }
   // The calibration table. Must ascend, rows within the board.
   CalTableBlob& blob = gCalBlob;
-  if (prefs.getBytesLength(kCalTableKey) == sizeof(blob) &&
-      prefs.getBytes(kCalTableKey, &blob, sizeof(blob)) == sizeof(blob) && blob.version == kCalTableVersion &&
-      blob.points >= 1 && blob.points <= kCalTableMaxPoints && blob.rows == kRows) {
+  bool loaded = prefs.getBytesLength(kCalTableKey) == sizeof(blob) &&
+                prefs.getBytes(kCalTableKey, &blob, sizeof(blob)) == sizeof(blob) && blob.version == kCalTableVersion;
+  if (!loaded && prefs.getBytesLength(kCalTableKey) == sizeof(CalTableBlobV1)) {
+    // A table from v2.6-v2.8: same readings, fewer points, nothing extrapolated.
+    // On the heap for this one conversion at boot, not in .bss for good.
+    std::unique_ptr<CalTableBlobV1> oldBlob(new (std::nothrow) CalTableBlobV1());
+    if (oldBlob && prefs.getBytes(kCalTableKey, oldBlob.get(), sizeof(CalTableBlobV1)) == sizeof(CalTableBlobV1) &&
+        oldBlob->version == 1) {
+      const CalTableBlobV1& old = *oldBlob;
+      memset(&blob, 0, sizeof(blob));
+      blob.version = kCalTableVersion;
+      blob.points = old.points;
+      blob.rows = old.rows;
+      blob.rowMask = old.rowMask;
+      for (size_t i = 0; i < kCalTableV1Points; ++i) {
+        blob.pointsMv[i] = old.pointsMv[i];
+        for (size_t r = 0; r < kRows; ++r) {
+          blob.off[r][i] = old.off[r][i];
+          blob.on[r][i] = old.on[r][i];
+        }
+      }
+      loaded = old.points <= kCalTableV1Points;
+    }
+  }
+  if (loaded && blob.points >= 1 && blob.points <= kCalTableMaxPoints && blob.rows == kRows) {
     bool ascending = true;
     for (size_t i = 1; i < blob.points; ++i) {
       ascending = ascending && blob.pointsMv[i] > blob.pointsMv[i - 1];
@@ -109,6 +148,7 @@ void RangeCompensator::begin(Storage& storage) {
       memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
       memcpy(calOff_, blob.off, sizeof(calOff_));
       memcpy(calOn_, blob.on, sizeof(calOn_));
+      memcpy(calOnExtrap_, blob.onExtrap, sizeof(calOnExtrap_));
       rebuildAdcLin();
     }
   }
@@ -172,7 +212,7 @@ void RangeCompensator::rebuildAdcLin() {
   for (size_t r = 0; r < kRows; ++r) {
     float* p = adcLin_[r];
     const bool ok = (calRowMask_ & (1UL << r)) != 0 &&
-                    adcLinFromTable(calPointsMv_, calOff_[r], calOn_[r], calPoints_, p);
+                    adcLinFromTable(calPointsMv_, calOff_[r], calOn_[r], calPoints_, p, calOnExtrap_[r]);
     if (!ok) {
       for (size_t j = 0; j < kAdcLinParams; ++j) {
         p[j] = 0.0f;
@@ -240,6 +280,7 @@ void RangeCompensator::dropCalTable() {
   calPoints_ = 0;
   calRowMask_ = 0;
   adcLinMask_ = 0;
+  memset(calOnExtrap_, 0, sizeof(calOnExtrap_));
   if (storage_ != nullptr && storage_->prefs().isKey(kCalTableKey)) {
     storage_->prefs().remove(kCalTableKey);
   }
@@ -247,7 +288,7 @@ void RangeCompensator::dropCalTable() {
 
 void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
                                    const float* const* offMv, const float* const* onMv,
-                                   const bool* rowValid, size_t rows) {
+                                   const bool* rowValid, size_t rows, const uint16_t* onExtrap) {
   dropCalTable();
   if (pointsMv == nullptr || offMv == nullptr || onMv == nullptr || points == 0 || points > kCalTableMaxPoints) {
     return;
@@ -273,6 +314,7 @@ void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
       blob.off[r][i] = offMv[i][r];
       blob.on[r][i] = onMv[i][r];
     }
+    blob.onExtrap[r] = onExtrap != nullptr ? onExtrap[r] : 0;
     blob.rowMask |= (1UL << r);
   }
   calPoints_ = blob.points;
@@ -280,6 +322,7 @@ void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
   memcpy(calPointsMv_, blob.pointsMv, sizeof(calPointsMv_));
   memcpy(calOff_, blob.off, sizeof(calOff_));
   memcpy(calOn_, blob.on, sizeof(calOn_));
+  memcpy(calOnExtrap_, blob.onExtrap, sizeof(calOnExtrap_));
   rebuildAdcLin();
   if (storage_ != nullptr && calRowMask_ != 0) {
     storage_->prefs().putBytes(kCalTableKey, &blob, sizeof(blob));
@@ -376,10 +419,17 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   if (!enabled_ || bypass_ || !vref.available()) {
     return;
   }
+  // Auto range may use all the strap ceiling allows; leaving it brings Vref
+  // back within the operator's limit (VrefManager::setAutoRange).
+  vref.setAutoRange(mode_ == RangeMode::Auto && calibrated());
   // Follow whoever else moved Vref (set_vref, a lowered ceiling).
   setVrefMv(static_cast<float>(vref.vrefMv()));
-  autoCeilingMv_ = autoRangeCeilingMv(static_cast<float>(vref.limitMv()), static_cast<float>(kVrefMinMv),
-                                      calPoints_ > 0 ? calPointsMv_[calPoints_ - 1] : 0.0f);
+  const float strapMv = static_cast<float>(vref.strapCeilingMv());
+  const float tableTopMv = calPoints_ > 0 ? calPointsMv_[calPoints_ - 1] : 0.0f;
+  autoCeilingMv_ = autoRangeCeilingMv(strapMv, static_cast<float>(kVrefMinMv), tableTopMv);
+  autoCeilingBy_ = autoCeilingMv_ <= static_cast<float>(kVrefMinMv)
+                       ? "floor"
+                       : ((tableTopMv > 0.0f ? tableTopMv : kAutoRangeMaxVrefMv) < strapMv ? "table" : "strap");
   if (mode_ != RangeMode::Auto || !calibrated()) {
     settling_ = false;
     return;
@@ -459,6 +509,11 @@ String RangeCompensator::statusJson() const {
   jsonUnsignedField(out, "adc_lin_rows", adcLinRows(), first);
   jsonUnsignedField(out, "vref_mv", static_cast<uint32_t>(vrefMv_ + 0.5f), first);
   jsonUnsignedField(out, "auto_ceiling_mv", static_cast<uint32_t>(autoCeilingMv_ + 0.5f), first);
+  // What holds auto range's ceiling: the GPIO45 strap check, the table's top
+  // (measure Rfb again once the strap allows more), or the floor.
+  jsonStringField(out, "auto_ceiling_by", autoCeilingBy_, first);
+  jsonUnsignedField(out, "cal_table_top_mv",
+                    calPoints_ > 0 ? static_cast<uint32_t>(calPointsMv_[calPoints_ - 1] + 0.5f) : 0, first);
   jsonUnsignedField(out, "rfb_known_rows", rfbKnownRows(), first);
   // Rows with a calibration table: conductance and auto range need at least one.
   jsonUnsignedField(out, "cal_table_rows", calTableRows(), first);

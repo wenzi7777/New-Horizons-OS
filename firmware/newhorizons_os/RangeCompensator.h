@@ -51,6 +51,8 @@ class RangeCompensator {
   // vref_sweep / rfb_measure read the unprocessed rows and keep auto range from
   // moving Vref.
   void setBypass(bool on) { bypass_ = on; }
+  // rfb_measure / vref_sweep own the front end (the scan paused, the calibration switch moving).
+  bool bypassed() const { return bypass_; }
 
   void setVrefMv(float mv);
   float vrefMv() const { return vrefMv_; }
@@ -73,9 +75,12 @@ class RangeCompensator {
   // (set_range: calibration_required; at boot the device falls back to raw).
   // setRfbTable / clearRfb drop it, so a table never outlives its measurement.
   // offMv / onMv point-major: offMv[point][row]. rowValid[r] false (or
-  // r >= rows): no table for that row. Persisted.
+  // r >= rows): no table for that row. onExtrap[r] (may be null): the row's C
+  // points that were extrapolated past the rail (extrapolateCalOn), kept out of
+  // the ADC linearisation fit. Persisted.
   void setCalTable(const float* pointsMv, size_t points, const float* const* offMv,
-                   const float* const* onMv, const bool* rowValid, size_t rows);
+                   const float* const* onMv, const bool* rowValid, size_t rows,
+                   const uint16_t* onExtrap = nullptr);
   size_t calTableRows() const { return static_cast<size_t>(__builtin_popcount(calRowMask_)); }
   size_t calTablePoints() const { return calPoints_; }
   bool calibrated() const { return calTableRows() > 0; }
@@ -120,6 +125,7 @@ class RangeCompensator {
   uint32_t calRowMask_ = 0;
   float calOff_[kRows][kCalTableMaxPoints] = {};
   float calOn_[kRows][kCalTableMaxPoints] = {};
+  uint16_t calOnExtrap_[kRows] = {0};
   // The table through each row's ADC correction, and the correction itself.
   float calOffLin_[kRows][kCalTableMaxPoints] = {};
   float calOnLin_[kRows][kCalTableMaxPoints] = {};
@@ -147,6 +153,7 @@ class RangeCompensator {
   bool vrefMoving_ = false;        // changed, kVrefSettleUs not yet waited out
   uint32_t vrefChangedUs_ = 0;
   float autoCeilingMv_ = kAutoRangeMaxVrefMv;
+  const char* autoCeilingBy_ = "table";  // strap / table / floor: what holds auto range down
   float frameVrefMv_ = 330.0f;
 };
 

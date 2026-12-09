@@ -108,11 +108,11 @@ double adcLinBasis(size_t j, float mv) {
 // each column (y itself and every basis) first stripped of its own straight
 // line in Vref. Returns false when the line has too few usable readings.
 bool adcLinAccumulate(const float* pointsMv, const float* y, size_t count,
-                      double ata[kAdcLinParams][kAdcLinParams], double atb[kAdcLinParams]) {
+                      double ata[kAdcLinParams][kAdcLinParams], double atb[kAdcLinParams], uint16_t skipMask = 0) {
   size_t idx[kCalTableMaxPoints];
   size_t n = 0;
   for (size_t i = 0; i < count && i < kCalTableMaxPoints; ++i) {
-    if (y[i] > 0.0f && !isSaturatedMv(y[i])) {
+    if (y[i] > 0.0f && !isSaturatedMv(y[i]) && (skipMask & (1u << i)) == 0) {
       idx[n++] = i;
     }
   }
@@ -170,7 +170,7 @@ bool adcLinAccumulate(const float* pointsMv, const float* y, size_t count,
 }  // namespace
 
 bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onMv, size_t count,
-                     float* paramsOut) {
+                     float* paramsOut, uint16_t onSkipMask) {
   if (paramsOut == nullptr) {
     return false;
   }
@@ -183,7 +183,7 @@ bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onM
   double a[kAdcLinParams][kAdcLinParams] = {};
   double b[kAdcLinParams] = {};
   const bool haveOff = adcLinAccumulate(pointsMv, offMv, count, a, b);
-  const bool haveOn = adcLinAccumulate(pointsMv, onMv, count, a, b);
+  const bool haveOn = adcLinAccumulate(pointsMv, onMv, count, a, b, onSkipMask);
   if (!haveOff && !haveOn) {
     return false;
   }
@@ -350,17 +350,62 @@ float autoRangeNextVrefMv(const AutoRangeInput& in) {
   return next > in.ceilingMv ? in.ceilingMv : next;
 }
 
-float autoRangeCeilingMv(float limitMv, float floorMv, float tableTopMv) {
+float autoRangeCeilingMv(float strapCeilingMv, float floorMv, float tableTopMv) {
   const float top = tableTopMv > 0.0f ? tableTopMv : kAutoRangeMaxVrefMv;
-  float ceiling = limitMv < top ? limitMv : top;
+  float ceiling = strapCeilingMv < top ? strapCeilingMv : top;
   return ceiling < floorMv ? floorMv : ceiling;
 }
 
-float rfbFitTopMv(float biggestRfbOhm, float limitMv, float strapCeilingMv) {
-  float top = biggestRfbOhm > 0.0f ? 2600.0f / (1.0f + biggestRfbOhm / kCalResistorOhm) : 2600.0f;
-  top = top > limitMv ? limitMv : top;
-  top = top > strapCeilingMv ? strapCeilingMv : top;
+float calTableTopMv(float strapCeilingMv) {
+  const float top = strapCeilingMv > kCalTableMaxTopMv ? kCalTableMaxTopMv : strapCeilingMv;
   return top < 0.0f ? 0.0f : top;
+}
+
+bool extrapolateCalOn(const float* pointsMv, float* onMv, size_t count, uint16_t& extrapMask) {
+  extrapMask = 0;
+  if (pointsMv == nullptr || onMv == nullptr || count == 0 || count > kCalTableMaxPoints) {
+    return false;
+  }
+  // Trusted points first, then only untrusted ones above them.
+  size_t trusted = 0;
+  bool seenUntrusted = false;
+  for (size_t i = 0; i < count; ++i) {
+    const bool ok = onMv[i] > 0.0f && onMv[i] < kCalOnLinearMaxMv;
+    if (ok && seenUntrusted) {
+      return false;
+    }
+    seenUntrusted = seenUntrusted || !ok;
+    trusted += ok ? 1 : 0;
+  }
+  if (trusted < kCalOnExtrapMinPoints) {
+    return false;
+  }
+  if (trusted == count) {
+    return true;  // nothing past the rail
+  }
+  const size_t first = trusted > kCalOnExtrapFitPoints ? trusted - kCalOnExtrapFitPoints : 0;
+  const size_t n = trusted - first;
+  double mx = 0.0, my = 0.0;
+  for (size_t i = first; i < trusted; ++i) {
+    mx += pointsMv[i];
+    my += onMv[i];
+  }
+  mx /= static_cast<double>(n);
+  my /= static_cast<double>(n);
+  double sxx = 0.0, sxy = 0.0;
+  for (size_t i = first; i < trusted; ++i) {
+    sxx += (pointsMv[i] - mx) * (pointsMv[i] - mx);
+    sxy += (pointsMv[i] - mx) * (onMv[i] - my);
+  }
+  if (!(sxx > 0.0) || !(sxy > 0.0)) {
+    return false;
+  }
+  const double slope = sxy / sxx;
+  for (size_t i = trusted; i < count; ++i) {
+    onMv[i] = static_cast<float>(my + slope * (pointsMv[i] - mx));
+    extrapMask = static_cast<uint16_t>(extrapMask | (1u << i));
+  }
+  return true;
 }
 
 size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_t saturatedRows,

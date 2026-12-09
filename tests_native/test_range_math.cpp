@@ -145,7 +145,7 @@ void testAutoRange() {
   assert(near(autoRangeNextVrefMv(autoIn(330.0f, 0, 9000, 0.0f, 9000)), 330.0f, 0.01f));  // no peak yet
   // A lowered limit pulls it down to the ceiling.
   assert(near(autoRangeNextVrefMv(autoIn(740.0f, 0, 0, 900.0f, 0)), 700.0f, 0.01f));
-  // The ceiling: the operator's limit, but never the strap risk.
+  // The ceiling: the GPIO45 strap ceiling (the operator's limit is not part of it, v2.9).
   assert(near(autoRangeCeilingMv(700.0f, 100.0f, 0.0f), 700.0f, 0.01f));
   // No table: the fixed ceiling.
   assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 0.0f), kAutoRangeMaxVrefMv, 0.01f));
@@ -153,8 +153,11 @@ void testAutoRange() {
   // A table: never above its top point (no extrapolated conductance)...
   assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 700.0f), 700.0f, 0.01f));
   assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 877.0f), 877.0f, 0.01f));
-  // ...nor above the limit in force (the strap ceiling is part of it).
+  // ...nor above the strap ceiling.
   assert(near(autoRangeCeilingMv(700.0f, 100.0f, 877.0f), 700.0f, 0.01f));
+  // D13 free and a table up to 2 V: the whole range.
+  assert(near(autoRangeCeilingMv(2000.0f, 100.0f, 2000.0f), 2000.0f, 0.01f));
+  assert(near(autoRangeCeilingMv(1240.0f, 100.0f, 2000.0f), 1240.0f, 0.01f));
 }
 
 AutoRangeInput settleIn(float vref, size_t sat, float peak) {
@@ -238,26 +241,59 @@ void testAutoRangeStaleFrames() {
   assert(kAutoRangeFrameStaleMs >= 1000 && kAutoRangeFrameStaleMs <= 2000);
 }
 
-void testRfbFitTop() {
-  const float limit = static_cast<float>(kVrefDefaultLimitMv);
-  // Strap ceiling while D13 is scanned or not yet probed.
-  const float strap = static_cast<float>(kVrefStrapSafeMv);
-  // Small Rfb: 2.6 V / (1 + 5k/10k) = 1733 mV, capped by the 700 mV limit.
-  assert(near(rfbFitTopMv(5000.0f, limit, strap), 700.0f, 0.01f));
-  // Operator raised the limit to 2 V: still capped by the strap ceiling.
-  assert(near(rfbFitTopMv(5000.0f, 2000.0f, strap), strap, 0.01f));
-  // Large Rfb: the rail wins (2.6 V / (1 + 390k/10k) = 65 mV).
-  assert(near(rfbFitTopMv(390000.0f, limit, strap), 65.0f, 0.1f));
-  // 47k: 2600 / 5.7 = 456 mV, below every cap.
-  assert(near(rfbFitTopMv(47000.0f, 2000.0f, strap), 456.14f, 0.1f));
-  // D13 free (strap ceiling 2 V): a 19.7k row fits up to the rail limit,
-  // 2600 / 2.97 = 875 mV.
-  assert(near(rfbFitTopMv(19700.0f, 2000.0f, 2000.0f), 875.42f, 0.1f));
-  // Whatever the inputs, the top never exceeds the strap ceiling.
-  for (float rfb = 0.0f; rfb <= 200000.0f; rfb += 1000.0f) {
-    for (float lim = 330.0f; lim <= 2000.0f; lim += 170.0f) {
-      assert(rfbFitTopMv(rfb, lim, strap) <= strap + 0.01f);
-    }
+void testCalTableTop() {
+  // As high as the strap ceiling allows, 2 V at most; the largest Rfb no longer matters.
+  assert(near(calTableTopMv(static_cast<float>(kVrefStrapSafeMv)), 700.0f, 0.01f));
+  assert(near(calTableTopMv(1240.0f), 1240.0f, 0.01f));
+  assert(near(calTableTopMv(2000.0f), 2000.0f, 0.01f));
+  assert(near(calTableTopMv(2500.0f), kCalTableMaxTopMv, 0.01f));
+}
+
+// A 19.7k row: C = 2.97 x Vref + 4 mV, read up to the rail, filled in above it.
+void testExtrapolateCalOn() {
+  const float pts[] = {100, 125, 150, 200, 250, 330, 450, 550, 700, 1000, 1400, 2000};
+  const size_t n = sizeof(pts) / sizeof(pts[0]);
+  float off[n], on[n], truth[n];
+  for (size_t i = 0; i < n; ++i) {
+    off[i] = pts[i] + 3.0f;
+    truth[i] = pts[i] * 2.97f + 4.0f;
+    on[i] = truth[i] >= kCalOnLinearMaxMv ? 3100.0f : truth[i];  // the rail
+  }
+  uint16_t mask = 0;
+  assert(extrapolateCalOn(pts, on, n, mask));
+  // 1000 mV reads 2974 (past 2600): 1000, 1400 and 2000 are filled in.
+  assert(mask == ((1u << 9) | (1u << 10) | (1u << 11)));
+  for (size_t i = 0; i < n; ++i) {
+    assert(near(on[i], truth[i], 0.05f));
+  }
+  // Conductance from the filled-in table, at and between the new points, within 0.5 %.
+  for (float v : {1000.0f, 1400.0f, 1700.0f, 2000.0f}) {
+    const float g = 2.0f;  // 2 uS = 500k
+    const float vout = v + 3.0f + v * 19700.0f * g * 1e-6f;
+    const float got = conductanceFromTableUs(vout, v, pts, off, on, n);
+    assert(std::fabs(got - g) / g < 0.005f);
+  }
+  // Nothing past the rail: unchanged, empty mask.
+  float flat[n];
+  for (size_t i = 0; i < n; ++i) flat[i] = pts[i] * 1.2f;
+  assert(extrapolateCalOn(pts, flat, n, mask) && mask == 0 && near(flat[11], 2400.0f, 0.01f));
+  // Fewer than three readings off the rail: cannot.
+  float few[n];
+  for (size_t i = 0; i < n; ++i) few[i] = i < 2 ? pts[i] * 10.0f : 3100.0f;
+  assert(!extrapolateCalOn(pts, few, n, mask) && mask == 0);
+  // A rail reading below a good one is not the rail: cannot.
+  float odd[n];
+  for (size_t i = 0; i < n; ++i) odd[i] = pts[i] * 1.2f;
+  odd[3] = 3100.0f;
+  assert(!extrapolateCalOn(pts, odd, n, mask));
+  // The ADC linearisation leaves extrapolated C points out of its fit.
+  float p[kAdcLinParams];
+  float onA[n];
+  for (size_t i = 0; i < n; ++i) onA[i] = truth[i] >= kCalOnLinearMaxMv ? 3100.0f : truth[i];
+  assert(extrapolateCalOn(pts, onA, n, mask));
+  assert(adcLinFromTable(pts, off, onA, n, p, mask));
+  for (size_t j = 0; j < kAdcLinParams; ++j) {
+    assert(std::fabs(p[j]) < 0.5f);  // straight lines: no ripple to correct
   }
 }
 
@@ -471,7 +507,8 @@ int main() {
   testReadingMean();
   testAutoRangeStaleFrames();
   testAutoRangePeakWindow();
-  testRfbFitTop();
+  testCalTableTop();
+  testExtrapolateCalOn();
   testCalTable();
   testAutoRangeSoftFloor();
   testLeakFromTable();
