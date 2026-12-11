@@ -30,6 +30,8 @@ button{font:inherit;cursor:pointer;border-radius:8px}
 .mode b{display:block}
 .mode span{font-size:13px;color:var(--sub)}
 .mode.on{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+#mWired{grid-column:1/-1}
+#wiredSec p{margin:0 0 8px}
 ul{list-style:none;margin:0;padding:0}
 li{display:flex;align-items:center;gap:10px;padding:10px 4px;border-top:1px solid var(--line);cursor:pointer}
 li:first-child{border-top:0}
@@ -68,7 +70,13 @@ dd{margin:0;word-break:break-all}
 <div class="modes">
 <label class="mode on" id="mWifi"><input type="radio" name="mode" value="wifi" checked><b>Wi-Fi</b><span data-t="modeWifi"></span></label>
 <label class="mode" id="mDirect"><input type="radio" name="mode" value="espnow"><b>Direct</b><span data-t="modeDirect"></span></label>
+<label class="mode" id="mWired"><input type="radio" name="mode" value="wired"><b data-t="wired"></b><span data-t="modeWired"></span></label>
 </div>
+</section>
+<section id="wiredSec" hidden>
+<h2 data-t="wired"></h2>
+<p data-t="wiredHow"></p>
+<p class="hint" data-t="wiredAfter"></p>
 </section>
 <section id="wifiSec">
 <h2><span data-t="wifi"></span><button type="button" class="link" id="rescan" data-t="refresh"></button></h2>
@@ -103,11 +111,11 @@ dd{margin:0;word-break:break-all}
 </main>
 <script>
 var T={
-en:{title:"Wi-Fi setup",titleHub:"Hub setup",tagDevice:"Device",tagHub:"Hub",mode:"Connect through",modeWifi:"A Gateway on your Wi-Fi",modeDirect:"A nearby Hub, no Wi-Fi needed",wifi:"Wi-Fi",refresh:"Refresh",scanning:"Scanning…",noNets:"No networks found",other:"Other network…",ssid:"Network name",password:"Password",pwSaved:"Saved — leave blank to keep",show:"Show",hide:"Hide",server:"Server",production:"Official",local:"Local",manual:"Custom",url:"Server URL",advanced:"Advanced",token:"Auth token",tokenSaved:"Saved — leave blank to keep",renameLater:"You can rename this Hub later in the Desktop app.",connect:"Connect",save:"Save and restart",connecting:"Connecting…",connected:"Connected to {s}. Restarting…",restarting:"Saved. Restarting…",lost:"Lost contact. If the device doesn't come back online, rejoin {a} and try again.",details:"Device info",dAp:"Setup network",dUrl:"Address",dMac:"MAC",dVer:"Firmware",dBoard:"Board",dId:"Hub ID",reset:"Reset",resetHint:"Erases Wi-Fi and server settings.",resetBtn:"Erase settings",resetAsk:"Erase all settings and restart?",
+en:{title:"Wi-Fi setup",titleHub:"Hub setup",tagDevice:"Device",tagHub:"Hub",mode:"Connect through",modeWifi:"A Gateway on your Wi-Fi",modeDirect:"A nearby Hub, no Wi-Fi needed",wired:"Wired (USB)",modeWired:"A USB cable to NH Studio or NH Pocket",wiredHow:"Connect the device with a USB cable to a computer running NH Studio or an Android phone running NH Pocket. The app finds it on its own, and you can set up Wi-Fi there later.",wiredAfter:"Nothing is saved here. The setup network turns off once the cable is plugged in.",close:"Close",closed:"Done. You can close this page.",wifi:"Wi-Fi",refresh:"Refresh",scanning:"Scanning…",noNets:"No networks found",other:"Other network…",ssid:"Network name",password:"Password",pwSaved:"Saved — leave blank to keep",show:"Show",hide:"Hide",server:"Server",production:"Official",local:"Local",manual:"Custom",url:"Server URL",advanced:"Advanced",token:"Auth token",tokenSaved:"Saved — leave blank to keep",renameLater:"You can rename this Hub later in the Desktop app.",connect:"Connect",save:"Save and restart",connecting:"Connecting…",connected:"Connected to {s}. Restarting…",restarting:"Saved. Restarting…",lost:"Lost contact. If the device doesn't come back online, rejoin {a} and try again.",details:"Device info",dAp:"Setup network",dUrl:"Address",dMac:"MAC",dVer:"Firmware",dBoard:"Board",dId:"Hub ID",reset:"Reset",resetHint:"Erases Wi-Fi and server settings.",resetBtn:"Erase settings",resetAsk:"Erase all settings and restart?",
 required:"Required.",bad_url:"Use a ws:// or wss:// address.",wrong_password:"Wrong password.",not_found:"Network not found. Move closer and try again.",timeout:"Couldn't connect in time. Try again.",other_fail:"Couldn't connect. Try again.",busy:"Still working on the last request.",backend_unreachable:"Wi-Fi works, but the server didn't answer. Saved anyway.",net_err:"No response from the device."},
-zh:{title:"Wi-Fi 設定",titleHub:"Hub 設定",tagDevice:"裝置",tagHub:"Hub",mode:"連線方式",modeWifi:"透過 Wi-Fi 上的 Gateway",modeDirect:"直接連附近的 Hub，不需要 Wi-Fi",wifi:"Wi-Fi",refresh:"重新整理",scanning:"掃描中…",noNets:"沒有找到網路",other:"其他網路…",ssid:"網路名稱",password:"密碼",pwSaved:"已儲存，留空則沿用",show:"顯示",hide:"隱藏",server:"伺服器",production:"正式",local:"本機",manual:"自訂",url:"伺服器網址",advanced:"進階",token:"驗證 Token",tokenSaved:"已儲存，留空則沿用",renameLater:"Hub 名稱之後可以在 Desktop 修改。",connect:"連線",save:"儲存並重新啟動",connecting:"連線中…",connected:"已連上 {s}，正在重新啟動…",restarting:"已儲存，正在重新啟動…",lost:"連線中斷。如果裝置沒有上線，請重新連上 {a} 再試一次。",details:"裝置資訊",dAp:"設定用網路",dUrl:"網址",dMac:"MAC",dVer:"韌體",dBoard:"板子",dId:"Hub ID",reset:"重設",resetHint:"清除 Wi-Fi 與伺服器設定。",resetBtn:"清除設定",resetAsk:"確定要清除所有設定並重新啟動？",
+zh:{title:"Wi-Fi 設定",titleHub:"Hub 設定",tagDevice:"裝置",tagHub:"Hub",mode:"連線方式",modeWifi:"透過 Wi-Fi 上的 Gateway",modeDirect:"直接連附近的 Hub，不需要 Wi-Fi",wired:"有線(USB)",modeWired:"用 USB 線連到 NH Studio 或 NH Pocket",wiredHow:"請用 USB 線把裝置連到執行 NH Studio 的電腦，或執行 NH Pocket 的 Android 手機。App 會自動找到裝置，之後也可以在 App 裡設定 Wi-Fi。",wiredAfter:"這裡不會儲存任何設定。插上線後，設定用網路會自動關閉。",close:"關閉",closed:"完成，可以關閉這個頁面了。",wifi:"Wi-Fi",refresh:"重新整理",scanning:"掃描中…",noNets:"沒有找到網路",other:"其他網路…",ssid:"網路名稱",password:"密碼",pwSaved:"已儲存，留空則沿用",show:"顯示",hide:"隱藏",server:"伺服器",production:"正式",local:"本機",manual:"自訂",url:"伺服器網址",advanced:"進階",token:"驗證 Token",tokenSaved:"已儲存，留空則沿用",renameLater:"Hub 名稱之後可以在 Desktop 修改。",connect:"連線",save:"儲存並重新啟動",connecting:"連線中…",connected:"已連上 {s}，正在重新啟動…",restarting:"已儲存，正在重新啟動…",lost:"連線中斷。如果裝置沒有上線，請重新連上 {a} 再試一次。",details:"裝置資訊",dAp:"設定用網路",dUrl:"網址",dMac:"MAC",dVer:"韌體",dBoard:"板子",dId:"Hub ID",reset:"重設",resetHint:"清除 Wi-Fi 與伺服器設定。",resetBtn:"清除設定",resetAsk:"確定要清除所有設定並重新啟動？",
 required:"必填。",bad_url:"請輸入 ws:// 或 wss:// 開頭的網址。",wrong_password:"密碼錯誤。",not_found:"找不到這個網路，請靠近一點再試。",timeout:"連線逾時，請再試一次。",other_fail:"連線失敗，請再試一次。",busy:"上一個請求還在處理中。",backend_unreachable:"Wi-Fi 已連上，但伺服器沒有回應。設定仍已儲存。",net_err:"裝置沒有回應。"},
-ja:{title:"Wi-Fi 設定",titleHub:"Hub 設定",tagDevice:"デバイス",tagHub:"Hub",mode:"接続方法",modeWifi:"Wi-Fi 経由で Gateway に接続",modeDirect:"近くの Hub に直接接続（Wi-Fi 不要）",wifi:"Wi-Fi",refresh:"再読み込み",scanning:"検索中…",noNets:"ネットワークが見つかりません",other:"その他のネットワーク…",ssid:"ネットワーク名",password:"パスワード",pwSaved:"保存済み（空欄のままで変更なし）",show:"表示",hide:"隠す",server:"サーバー",production:"本番",local:"ローカル",manual:"カスタム",url:"サーバー URL",advanced:"詳細設定",token:"認証トークン",tokenSaved:"保存済み（空欄のままで変更なし）",renameLater:"Hub の名前はあとで Desktop から変更できます。",connect:"接続",save:"保存して再起動",connecting:"接続中…",connected:"{s} に接続しました。再起動します…",restarting:"保存しました。再起動します…",lost:"通信が途切れました。オンラインにならない場合は {a} に再接続してやり直してください。",details:"デバイス情報",dAp:"設定用ネットワーク",dUrl:"アドレス",dMac:"MAC",dVer:"ファームウェア",dBoard:"ボード",dId:"Hub ID",reset:"リセット",resetHint:"Wi-Fi とサーバーの設定を消去します。",resetBtn:"設定を消去",resetAsk:"すべての設定を消去して再起動しますか？",
+ja:{title:"Wi-Fi 設定",titleHub:"Hub 設定",tagDevice:"デバイス",tagHub:"Hub",mode:"接続方法",modeWifi:"Wi-Fi 経由で Gateway に接続",modeDirect:"近くの Hub に直接接続（Wi-Fi 不要）",wired:"有線(USB)",modeWired:"USB ケーブルで NH Studio / NH Pocket に接続",wiredHow:"USB ケーブルで、NH Studio を入れたパソコンか NH Pocket を入れた Android スマートフォンにデバイスをつないでください。アプリが自動で見つけます。Wi-Fi はあとからアプリで設定できます。",wiredAfter:"ここでは何も保存しません。ケーブルを挿すと設定用ネットワークは自動でオフになります。",close:"閉じる",closed:"完了しました。このページを閉じてかまいません。",wifi:"Wi-Fi",refresh:"再読み込み",scanning:"検索中…",noNets:"ネットワークが見つかりません",other:"その他のネットワーク…",ssid:"ネットワーク名",password:"パスワード",pwSaved:"保存済み（空欄のままで変更なし）",show:"表示",hide:"隠す",server:"サーバー",production:"本番",local:"ローカル",manual:"カスタム",url:"サーバー URL",advanced:"詳細設定",token:"認証トークン",tokenSaved:"保存済み（空欄のままで変更なし）",renameLater:"Hub の名前はあとで Desktop から変更できます。",connect:"接続",save:"保存して再起動",connecting:"接続中…",connected:"{s} に接続しました。再起動します…",restarting:"保存しました。再起動します…",lost:"通信が途切れました。オンラインにならない場合は {a} に再接続してやり直してください。",details:"デバイス情報",dAp:"設定用ネットワーク",dUrl:"アドレス",dMac:"MAC",dVer:"ファームウェア",dBoard:"ボード",dId:"Hub ID",reset:"リセット",resetHint:"Wi-Fi とサーバーの設定を消去します。",resetBtn:"設定を消去",resetAsk:"すべての設定を消去して再起動しますか？",
 required:"入力してください。",bad_url:"ws:// または wss:// で始まる URL を入力してください。",wrong_password:"パスワードが違います。",not_found:"ネットワークが見つかりません。近づいてもう一度お試しください。",timeout:"時間内に接続できませんでした。もう一度お試しください。",other_fail:"接続できませんでした。もう一度お試しください。",busy:"前のリクエストを処理中です。",backend_unreachable:"Wi-Fi には接続できましたが、サーバーが応答しません。設定は保存しました。",net_err:"デバイスから応答がありません。"}};
 function $(i){return document.getElementById(i)}
 var info={},lang="en",nets=[],sel=null,other=false,target="production",busy=false;
@@ -123,7 +131,7 @@ document.querySelector("h1").textContent=t(hub()?"titleHub":"title");
 $("tag").textContent=t(hub()?"tagHub":"tagDevice");
 $("meta").textContent=[info.board,info.version,info.mac?info.mac.slice(-5):""].filter(Boolean).join(" · ");
 $("showPw").textContent=t($("password").type=="password"?"show":"hide");
-if(!busy)$("go").textContent=t(hub()&&full()?"save":"connect");
+if(!busy)$("go").textContent=goLabel();
 $("password").placeholder=info.saved_ssid&&curSsid()==info.saved_ssid?t("pwSaved"):"";
 $("token").placeholder=info.token_saved?t("tokenSaved"):"";
 var rows=[["dAp",info.ap_ssid],["dUrl","http://"+info.domain],["dMac",info.mac],["dBoard",info.board],["dVer",info.version],["dId",info.hub_id]],h="";
@@ -146,17 +154,19 @@ function scan(refresh){api("/api/scan"+(refresh?"?refresh=1":"")).then(function(
 $("rescan").onclick=function(){scan(true)};
 $("showPw").onclick=function(){var p=$("password");p.type=p.type=="password"?"text":"password";render()};
 var radios=document.querySelectorAll("input[name=mode]");for(var i=0;i<radios.length;i++)radios[i].onchange=modeUi;
-function modeUi(){var d=mode()=="espnow";$("mWifi").classList.toggle("on",!d);$("mDirect").classList.toggle("on",d);$("wifiSec").hidden=d}
+function modeUi(){var m=mode(),d=m=="espnow",w=m=="wired";$("mWifi").classList.toggle("on",m=="wifi");$("mDirect").classList.toggle("on",d);$("mWired").classList.toggle("on",w);$("wifiSec").hidden=d||w;$("wiredSec").hidden=!w;msg("");if(!busy)$("go").textContent=goLabel()}
+function goLabel(){return t(mode()=="wired"?"close":hub()&&full()?"save":"connect")}
 $("seg").onclick=function(e){var b=e.target.closest("button");if(!b)return;target=b.getAttribute("data-v");segUi()};
 function segUi(){var b=$("seg").children;for(var i=0;i<b.length;i++)b[i].classList.toggle("on",b[i].getAttribute("data-v")==target);$("urlBox").hidden=target!="manual";clr("url")}
 function clr(k){$("e_"+k).textContent=""}
 ["ssid","password","url"].forEach(function(k){$(k).oninput=function(){clr(k);clr("form")}});
 function msg(text,cls){var m=$("msg");m.hidden=!text;m.textContent=text||"";m.className=cls||""}
-function setBusy(b,label){busy=b;$("go").disabled=b;$("go").textContent=b?label:t(hub()&&full()?"save":"connect")}
+function setBusy(b,label){busy=b;$("go").disabled=b;$("go").textContent=b?label:goLabel()}
 function validate(){var e={};if(!(hub()==false&&mode()=="espnow")){if(!curSsid())e.ssid="required"}
 if(hub()&&full()&&target=="manual"){var u=$("url").value.trim();if(!u)e.url="required";else if(!/^wss?:\/\/./.test(u))e.url="bad_url"}return e}
 function showErrors(e){for(var k in e){var el=$("e_"+k);if(el)el.textContent=t(e[k])}}
-$("f").onsubmit=function(ev){ev.preventDefault();if(busy)return;clr("ssid");clr("password");clr("url");clr("form");msg("");
+$("f").onsubmit=function(ev){ev.preventDefault();if(busy)return;
+if(mode()=="wired"){try{window.close()}catch(e){}msg(t("closed"),"ok");return}clr("ssid");clr("password");clr("url");clr("form");msg("");
 var e=validate();if(Object.keys(e).length){showErrors(e);return}
 var b=new URLSearchParams();b.append("mode",mode());b.append("ssid",curSsid());b.append("password",$("password").value);
 if(hub()&&full()){b.append("target_mode",target);b.append("manual_url",$("url").value.trim());b.append("auth_token",$("token").value.trim())}

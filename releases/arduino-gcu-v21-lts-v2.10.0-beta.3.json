@@ -1,0 +1,12 @@
+{
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.10.0-beta.3/releases/notes/v2.10.0-beta.3.md",
+  "firmware": {
+    "sha256": "61123ab4bf2e8456b84b312c55caf6ca672a039b300523401f060830d206961e",
+    "size": 1682592,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.10.0-beta.3/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.10.0-beta.3.bin"
+  },
+  "latest": "v2.10.0-beta.3",
+  "model": "VD-CTL/R v2.1 GCU LTS",
+  "product": "NHOS Arduino",
+  "protocol": "NHO/Arduino/1"
+}
