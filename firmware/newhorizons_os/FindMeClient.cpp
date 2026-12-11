@@ -6,6 +6,8 @@
 namespace nhos {
 namespace {
 constexpr uint32_t kOfferReadWindowMs = 600;
+// A relay's offer for a device it owns (PROTOCOL.md 1); a wired host owns its device.
+constexpr int kFindMeOwnerPriority = 200;
 
 String bytesToString(const uint8_t* data, size_t len) {
   String out;
@@ -505,6 +507,44 @@ String FindMeClient::jsonEscape(const String& value) const {
     }
     out += c;
   }
+  return out;
+}
+
+void FindMeClient::announceWired(const String& relayId) {
+  if (!wifi_ || !wifi_->isConnected() || !hasGateway() || relayId.isEmpty() || gatewayId_ == relayId) {
+    return;
+  }
+  if (!ensureUdp()) {
+    return;
+  }
+  const String payload = encodeDiscoverJsonNaming(relayId, kFindMeOwnerPriority, "usb");
+  IPAddress known;
+  if (known.fromString(streamHost_)) {
+    sendDiscoverTo(known, payload);
+  }
+  sendDiscoverTo(IPAddress(255, 255, 255, 255), payload);
+  Serial.print(F("findme_wired_takeover from="));
+  Serial.print(gatewayId_);
+  Serial.print(F(" to="));
+  Serial.println(relayId);
+}
+
+String FindMeClient::encodeDiscoverJsonNaming(const String& gatewayId, int priority, const char* link) const {
+  String out = encodeDiscoverJson(false);
+  if (out.isEmpty()) {
+    return out;
+  }
+  out.remove(out.length() - 1);  // the closing brace
+  out += ",\"current_gateway_id\":\"";
+  out += jsonEscape(gatewayId);
+  out += "\",\"current_priority\":";
+  out += String(priority);
+  if (link != nullptr) {
+    out += ",\"link\":\"";
+    out += link;
+    out += "\"";
+  }
+  out += "}";
   return out;
 }
 

@@ -674,6 +674,11 @@ void taskImu() { imu.service(micros()); }
 void taskMagnetometer() { magnetometer.service(micros()); }
 
 void taskEspNow() {
+  // On the USB cable the device is quiet on ESP-NOW (PROTOCOL.md 9): the Hub
+  // stops hearing it and lists it offline until it is unplugged.
+  if (usbLink.open()) {
+    return;
+  }
   espNowPairing->service();
   espNowOtaReceiver->service();
   // Before the stream transport, so a higher-priority paced burst keeps
@@ -725,7 +730,7 @@ void updateLedState() {
     leds.setAppOverlay(held, nhos::LedColor{rgb[0], rgb[1], rgb[2]});
   }
   const bool transportAttached =
-      espNowMode ? espNowPairing->hasHub() : findme.hasGateway();
+      usbLink.open() || (espNowMode ? espNowPairing->hasHub() : findme.hasGateway());
   // A fresh attachment gets a short grace period for UDP failures: the first
   // frames to a new host can fail while its address resolves (4 frames at
   // 60fps was seen), which is not the stream misbehaving. Overruns are the
@@ -785,6 +790,19 @@ void updateLedState() {
     activeSignal = nhos::LedSignal::Error;
   } else if (ESP.getFreeHeap() < 30000 || ESP.getMaxAllocHeap() < 12000) {
     activeSignal = nhos::LedSignal::RamDanger;
+  } else if (usbLink.open()) {
+    // On a relay's USB cable: white fast blink while switching over, then
+    // green with a white double flash. Ahead of the charge colours (the cable
+    // charges it anyway); safe / maintenance mode still show.
+    if (usbLink.linking(nowMs)) {
+      activeSignal = nhos::LedSignal::UsbLinking;
+    } else if (bootMode.mode() == nhos::RunMode::SafeMaintenance) {
+      activeSignal = nhos::LedSignal::SafeMode;
+    } else if (control.maintenanceMode()) {
+      activeSignal = nhos::LedSignal::Maintenance;
+    } else {
+      activeSignal = nhos::LedSignal::UsbOnline;
+    }
   } else if (espNowMode) {
     // Mirrors streamingGateOk()'s own espNowMode-first special-casing --
     // wifi.isConnected()/setupActive()/findme.hasGateway() are all
@@ -1346,6 +1364,23 @@ void setup() {
   // actually happen (HeavyCommandPacing, ReplyPacing.h).
   control.setScanGate(&streamingGateOk);
   usbLink.begin(control, deviceClock, power, espNowMode ? "espnow" : "wifi_udp");
+  // Wired, the radio is off (PROTOCOL.md 9): tell the relay it was attached
+  // to that the cable's host has it now, then drop Wi-Fi; unplugged, back on
+  // Wi-Fi (FindMe searches again on reconnect). ESP-NOW boots just go quiet
+  // (taskEspNow).
+  usbLink.setHooks(
+      [](const String& relayId) {
+        if (espNowMode) {
+          return;
+        }
+        findme.announceWired(relayId);
+        wifi.enterWired();
+      },
+      []() {
+        if (!espNowMode) {
+          wifi.leaveWired();
+        }
+      });
   control.setUsbLink(&usbLink);
   procFs.setArbiter(airtime);
   control.setServiceManager(&services);

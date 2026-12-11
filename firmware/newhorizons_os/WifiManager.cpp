@@ -42,6 +42,10 @@ void WifiManager::service() {
   if (scanning_) {
     collectScan();
   }
+  if (wired_) {
+    serviceWired();
+    return;
+  }
   if (setupActive_) {
     serviceSetupPortal();
     return;
@@ -93,7 +97,71 @@ void WifiManager::resume() {
 }
 
 bool WifiManager::isConnected() const {
+  return !wired_ && staUp();
+}
+
+bool WifiManager::staUp() const {
   return WiFi.status() == WL_CONNECTED;
+}
+
+void WifiManager::enterWired() {
+  if (wired_ || suspended_) {
+    return;
+  }
+  wired_ = true;
+  stopSetupPortal();
+  scanning_ = false;
+  WiFi.scanDelete();
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  radioOnSinceMs_ = 0;
+  disconnectedSinceMs_ = 0;
+  Serial.println(F("wifi_off_wired"));
+}
+
+void WifiManager::leaveWired() {
+  if (!wired_) {
+    return;
+  }
+  wired_ = false;
+  scanning_ = false;
+  radioOnSinceMs_ = 0;
+  disconnectedSinceMs_ = 0;
+  lastReconnectMs_ = 0;
+  Serial.println(F("wifi_on_unwired"));
+  if (suspended_) {
+    return;
+  }
+  if (!hasCredentials()) {
+    startSetupAp();
+    return;
+  }
+  // Not connectStored(): that blocks up to 8 s, and the device is streaming
+  // nowhere meanwhile anyway, but the loop must keep scanning and blinking.
+  // service() retries every kWifiReconnectMs like after any lost AP.
+  const String ssid = storage_->getString("wifi_ssid", "");
+  const String password = storage_->getString("wifi_pass", "");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid.c_str(), password.c_str());
+  lastReconnectMs_ = millis();
+}
+
+void WifiManager::serviceWired() {
+  radioOffIfIdle(false);
+}
+
+void WifiManager::radioOffIfIdle(bool force) {
+  if (radioOnSinceMs_ == 0 || scanning_) {
+    return;
+  }
+  // Long enough for the app to read a finished scan and ask once more.
+  constexpr uint32_t kWiredRadioIdleMs = 30000;
+  if (!force && millis() - radioOnSinceMs_ < kWiredRadioIdleMs) {
+    return;
+  }
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  radioOnSinceMs_ = 0;
 }
 
 bool WifiManager::setupActive() const {
@@ -110,6 +178,30 @@ bool WifiManager::applyCredentials(const String& ssid, const String& password) {
   }
   storage_->putString("wifi_ssid", ssid);
   storage_->putString("wifi_pass", password);
+  if (wired_) {
+    // Test the network now (the radio comes on for it), then off again:
+    // the device joins it for real once unplugged.
+    scanning_ = false;
+    WiFi.scanDelete();
+    const bool ok = connectStored();
+    lastTestJson_ = "{\"connected\":";
+    lastTestJson_ += ok ? "true" : "false";
+    lastTestJson_ += ",\"verified\":";
+    lastTestJson_ += ok ? "true" : "false";
+    lastTestJson_ += ",\"wired\":true,\"setup_active\":false,\"suspended\":false,\"rssi\":";
+    lastTestJson_ += ok ? WiFi.RSSI() : 0;
+    lastTestJson_ += ",\"ip\":\"";
+    lastTestJson_ += ok ? WiFi.localIP().toString() : String();
+    lastTestJson_ += "\",\"ssid\":";
+    lastTestJson_ += "\"";
+    lastTestJson_ += jsonEscape(ssid);
+    lastTestJson_ += "\"}";
+    Serial.print(F("wifi_wired_test ok="));
+    Serial.println(ok ? 1 : 0);
+    radioOnSinceMs_ = millis();
+    radioOffIfIdle(true);
+    return ok;
+  }
   stopSetupPortal();
   WiFi.mode(WIFI_STA);
   bool connected = connectStored();
@@ -140,14 +232,32 @@ String WifiManager::scanJson(bool refresh) {
   if (scanning_) {
     collectScan();  // service() does not run in ESP-NOW mode
   }
-  if (refresh && !scanning_ && (lastScanMs_ == 0 || millis() - lastScanMs_ >= kWifiRescanMinIntervalMs)) {
+  // A failed scan may be retried at once (a busy radio fails it; that was
+  // the "nothing found" seen while connected).
+  if (refresh && !scanning_ &&
+      (lastScanMs_ == 0 || scanFailed_ || millis() - lastScanMs_ >= kWifiRescanMinIntervalMs)) {
     lastScanMs_ = millis();
     if (WiFi.getMode() == WIFI_MODE_NULL) {
       WiFi.mode(WIFI_STA);
     }
-    scanning_ = WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) == WIFI_SCAN_RUNNING;
+    if (wired_ && radioOnSinceMs_ == 0) {
+      WiFi.mode(WIFI_STA);
+      WiFi.disconnect(false, false);
+    }
+    if (wired_) {
+      radioOnSinceMs_ = millis();
+    }
+    const int16_t started = WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel);
+    scanning_ = started == WIFI_SCAN_RUNNING;
+    scanFailed_ = !scanning_ && started < 0;
   }
-  return String(wifiScanJson(networks_, scanning_).c_str());
+  String json(wifiScanJson(networks_, scanning_).c_str());
+  if (scanFailed_ && !scanning_) {
+    // {"scanning":false,"networks":[...],"error":"scan_failed"}
+    json.remove(json.length() - 1);
+    json += ",\"error\":\"scan_failed\"}";
+  }
+  return json;
 }
 
 void WifiManager::collectScan() {
@@ -156,9 +266,14 @@ void WifiManager::collectScan() {
     return;
   }
   scanning_ = false;
-  if (count < 0) {
-    return;  // failed: keep the previous list
+  if (wired_) {
+    radioOnSinceMs_ = millis();  // the idle timer starts when the scan ends
   }
+  if (count < 0) {
+    scanFailed_ = true;
+    return;  // failed: keep the previous list, report the failure
+  }
+  scanFailed_ = false;
   std::vector<WifiScanEntry> raw;
   raw.reserve(count);
   for (int16_t i = 0; i < count; ++i) {
@@ -180,6 +295,8 @@ String WifiManager::statusJson() const {
   out += setupActive_ ? "true" : "false";
   out += ",\"suspended\":";
   out += suspended_ ? "true" : "false";
+  out += ",\"wired\":";
+  out += wired_ ? "true" : "false";
   out += ",\"rssi\":";
   out += isConnected() ? WiFi.RSSI() : 0;
   out += ",\"ip\":\"";
@@ -215,7 +332,7 @@ bool WifiManager::connectStored() {
   WiFi.begin(ssid.c_str(), password.c_str());
   const uint32_t start = millis();
   while (millis() - start < 8000) {
-    if (isConnected()) {
+    if (staUp()) {
       return true;
     }
     // Reached from the setup portal's form handler inside wifi.service(),

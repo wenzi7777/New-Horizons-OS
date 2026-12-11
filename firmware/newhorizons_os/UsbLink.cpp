@@ -19,6 +19,13 @@ constexpr size_t kMaxReadPerPass = 2048;
 // A reply that cannot be written within this long is abandoned (torn): the
 // host has stopped reading. The host retries its command.
 constexpr uint32_t kControlWriteDeadlineMs = 250;
+// A sensor frame waits this long for room in the port's buffer before it is
+// dropped. beta.1 dropped it whenever the buffer was momentarily short
+// (availableForWrite() also reads 0 while the USB driver holds its lock), and
+// most frames never left (Studio showed "not streaming").
+constexpr uint32_t kStreamWriteDeadlineMs = 4;
+// Native USB: the cable counts as pulled once the bus is gone this long.
+constexpr uint32_t kUnplugDebounceMs = 300;
 // Frames up to this size are encoded on the stack; bigger ones (status,
 // file chunks) on the heap.
 constexpr size_t kStackFrame = 1536;
@@ -64,6 +71,25 @@ void UsbLink::service(uint32_t nowMs) {
   if (open_ && nowMs - lastPingMs_ > kUsbLinkTimeoutMs) {
     closeLink("ping_timeout");
   }
+  serviceUnplug(nowMs);
+}
+
+void UsbLink::serviceUnplug(uint32_t nowMs) {
+#if NHOS_BOARD_HAS_NATIVE_USB && ARDUINO_USB_MODE
+  // The ping timeout (3 s) also covers this; the bus state is sooner.
+  if (!open_ || HWCDC::isPlugged()) {
+    unpluggedSinceMs_ = 0;
+    return;
+  }
+  if (unpluggedSinceMs_ == 0) {
+    unpluggedSinceMs_ = nowMs == 0 ? 1 : nowMs;
+  } else if (nowMs - unpluggedSinceMs_ >= kUnplugDebounceMs) {
+    unpluggedSinceMs_ = 0;
+    closeLink("unplugged");
+  }
+#else
+  (void)nowMs;
+#endif
 }
 
 void UsbLink::handleFrame(uint8_t type, const uint8_t* body, size_t len, int64_t rxMonoUs) {
@@ -92,19 +118,25 @@ void UsbLink::handleLink(const String& json, uint32_t nowMs) {
   if (op == "open") {
     bool pauseCharge = false;
     jsonExtractBool(json, "pause_charge", pauseCharge);
+    const String relayId = jsonExtractString(json, "relay_id");
+    if (!relayId.isEmpty()) {
+      relayId_ = relayId;
+    }
     openLink(pauseCharge, nowMs);
     sendHello();
   } else if (op == "ping") {
     lastPingMs_ = nowMs;
     if (!open_) {
       // The device rebooted under an open port: tell the host to open again.
-      sendControl(F("{\"op\":\"closed\"}"));
+      // A link frame (beta.1 sent it as control, which the host never acted on).
+      static const char kClosed[] = "{\"op\":\"closed\"}";
+      writeFrame(kUsbTypeLink, reinterpret_cast<const uint8_t*>(kClosed), sizeof(kClosed) - 1, kControlWriteDeadlineMs);
       return;
     }
     String pong = F("{\"op\":\"pong\",\"charge_paused\":");
     pong += chargeHeld_ ? "true" : "false";
     pong += '}';
-    writeFrame(kUsbTypeLink, reinterpret_cast<const uint8_t*>(pong.c_str()), pong.length(), true);
+    writeFrame(kUsbTypeLink, reinterpret_cast<const uint8_t*>(pong.c_str()), pong.length(), kControlWriteDeadlineMs);
   } else if (op == "close") {
     closeLink("host_closed");
   }
@@ -115,7 +147,18 @@ void UsbLink::openLink(bool pauseCharge, uint32_t nowMs) {
   if (!open_) {
     open_ = true;
     ++opens_;
-    Serial.println(F("usb_link_open"));
+    openedAtMs_ = nowMs;
+    unpluggedSinceMs_ = 0;
+#if NHOS_BOARD_HAS_NATIVE_USB && ARDUINO_USB_MODE
+    // A host is reading now: let writes wait a little for the driver's lock
+    // and buffer (setup() set 0 so a port nobody reads never stalls).
+    Serial.setTxTimeoutMs(kStreamWriteDeadlineMs);
+#endif
+    Serial.print(F("usb_link_open relay="));
+    Serial.println(relayId_);
+    if (onOpen_) {
+      onOpen_(relayId_);
+    }
   }
   if (pauseCharge != chargeHeld_ && power_) {
     power_->setUsbChargeHold(pauseCharge);
@@ -137,6 +180,12 @@ void UsbLink::closeLink(const char* reason) {
   chargeHeld_ = false;
   Serial.print(F("usb_link_closed reason="));
   Serial.println(reason);
+#if NHOS_BOARD_HAS_NATIVE_USB && ARDUINO_USB_MODE
+  Serial.setTxTimeoutMs(0);
+#endif
+  if (onClose_) {
+    onClose_();
+  }
   if (clock_) {
     clock_->requestSync(true);  // back to the boot transport's server
   }
@@ -159,18 +208,20 @@ void UsbLink::sendHello() {
   jsonBoolField(hello, "native_usb", NHOS_BOARD_HAS_NATIVE_USB != 0, first);
   jsonUnsignedField(hello, "max_rate_bps", kMaxRateBps, first);
   jsonBoolField(hello, "charge_paused", chargeHeld_, first);
+  // The radio is off while wired (PROTOCOL.md 9).
+  jsonBoolField(hello, "radio_off", true, first);
   // usb_clean: readings are not disturbed by USB power. No board yet
   // (spec/PROTOCOL.md 9); the host warns while it is false.
   jsonRawField(hello, "link_caps", F("{\"stream\":true,\"usb_clean\":false}"), first);
   hello += '}';
-  writeFrame(kUsbTypeHello, reinterpret_cast<const uint8_t*>(hello.c_str()), hello.length(), true);
+  writeFrame(kUsbTypeHello, reinterpret_cast<const uint8_t*>(hello.c_str()), hello.length(), kControlWriteDeadlineMs);
 }
 
 bool UsbLink::sendStream(const uint8_t* data, size_t len) {
   if (!open_) {
     return false;
   }
-  const bool sent = writeFrame(kUsbTypeStream, data, len, false);
+  const bool sent = writeFrame(kUsbTypeStream, data, len, kStreamWriteDeadlineMs);
   if (sent) {
     ++streamFrames_;
   } else {
@@ -180,14 +231,14 @@ bool UsbLink::sendStream(const uint8_t* data, size_t len) {
 }
 
 bool UsbLink::sendTime(const uint8_t* data, size_t len) {
-  return open_ && writeFrame(kUsbTypeTime, data, len, false);
+  return open_ && writeFrame(kUsbTypeTime, data, len, kStreamWriteDeadlineMs);
 }
 
 bool UsbLink::sendControl(const String& json) {
-  return writeFrame(kUsbTypeControl, reinterpret_cast<const uint8_t*>(json.c_str()), json.length(), true);
+  return writeFrame(kUsbTypeControl, reinterpret_cast<const uint8_t*>(json.c_str()), json.length(), kControlWriteDeadlineMs);
 }
 
-bool UsbLink::writeFrame(uint8_t type, const uint8_t* body, size_t len, bool mayWait) {
+bool UsbLink::writeFrame(uint8_t type, const uint8_t* body, size_t len, uint32_t waitMs) {
   const size_t cap = usbEncodedMaxLen(len);
   uint8_t stackBuf[kStackFrame];
   uint8_t* buf = cap <= sizeof(stackBuf) ? stackBuf : static_cast<uint8_t*>(malloc(cap));
@@ -196,7 +247,7 @@ bool UsbLink::writeFrame(uint8_t type, const uint8_t* body, size_t len, bool may
   }
   const size_t n = usbEncodeFrame(type, body, len, buf, cap);
   bool ok = n > 0;
-  if (ok && !mayWait) {
+  if (ok && waitMs == 0) {
     // All or nothing: a partial write would tear the frame.
     ok = static_cast<size_t>(Serial.availableForWrite()) >= n && Serial.write(buf, n) == n;
   } else if (ok) {
@@ -209,10 +260,14 @@ bool UsbLink::writeFrame(uint8_t type, const uint8_t* body, size_t len, bool may
         done += Serial.write(buf + done, chunk);
         continue;
       }
-      if (millis() - started > kControlWriteDeadlineMs) {
+      if (millis() - started > waitMs) {
         break;
       }
-      delay(1);
+      if (waitMs > kStreamWriteDeadlineMs) {
+        delay(1);
+      } else {
+        delayMicroseconds(100);
+      }
     }
     ok = done == n;
     if (!ok && done > 0) {
@@ -240,6 +295,7 @@ String UsbLink::statusJson() const {
   jsonUnsignedField(out, "junk_frames", junkFrames_, first);
   jsonUnsignedField(out, "rx_overflows", reader_.overflows(), first);
   jsonUnsignedField(out, "torn_writes", tornWrites_, first);
+  jsonStringField(out, "relay_id", relayId_, first);
   out += '}';
   return out;
 }

@@ -38,6 +38,11 @@ class FindMeClient {
   uint16_t streamPort() const;
   String statusJson() const;
   void recordHeartbeat(uint32_t sentMs, const String& error);
+  // Plugged into a relay's USB cable (UsbLink, PROTOCOL.md 9), just before
+  // the radio goes off: if attached to a different relay, tell it once
+  // (unicast + broadcast) that the device is now with `relayId` at the owner
+  // priority over USB, so it yields at once instead of waiting out the lease.
+  void announceWired(const String& relayId);
 
  private:
   struct Offer {
@@ -73,6 +78,8 @@ class FindMeClient {
   String deviceUidString() const;
   String jsonEscape(const String& value) const;
   String encodeDiscoverJson(bool withCurrentGateway) const;
+  // A discover naming `gatewayId` at `priority` (announceWired()).
+  String encodeDiscoverJsonNaming(const String& gatewayId, int priority, const char* link) const;
   void finishChoosing();
   String extractJsonString(const String& json, const char* key) const;
   int32_t extractJsonInt(const String& json, const char* key, int32_t fallback) const;

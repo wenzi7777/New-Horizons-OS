@@ -29,8 +29,26 @@ class WifiManager {
   String scanJson(bool refresh);
   void macBytes(uint8_t out[6]) const;
 
+  // On the USB cable (UsbLink, PROTOCOL.md 9) the radio is off: no
+  // association, no reconnects, no setup AP; isConnected() is false, so
+  // FindMe and the UDP stream stay quiet. wifi_scan and set_wifi turn the
+  // STA on for as long as they need it. leaveWired() reconnects (or opens
+  // the setup AP without credentials). Not used on ESP-NOW boots (suspended).
+  void enterWired();
+  void leaveWired();
+  bool wired() const { return wired_; }
+  // set_wifi while wired: the result of the test connection, as statusJson()
+  // would have shown it while it was up ({"connected","ip","rssi",...}).
+  const String& lastTestJson() const { return lastTestJson_; }
+  // The last scan failed (wifi_scan reports it instead of an empty list).
+  bool scanFailed() const { return scanFailed_; }
+
  private:
   bool connectStored();
+  // The STA's own state, also while wired (isConnected() is false then).
+  bool staUp() const;
+  void serviceWired();
+  void radioOffIfIdle(bool force);
   void startSetupAp();
   void stopSetupPortal();
   void serviceSetupPortal();
@@ -53,6 +71,11 @@ class WifiManager {
   std::vector<WifiScanEntry> networks_;
   bool scanning_ = false;
   uint32_t lastScanMs_ = 0;
+  bool scanFailed_ = false;
+  bool wired_ = false;
+  // While wired: the STA is on for a scan or a test (0 = radio off).
+  uint32_t radioOnSinceMs_ = 0;
+  String lastTestJson_;
   void collectScan();
 };
 

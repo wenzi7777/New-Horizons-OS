@@ -429,6 +429,10 @@ String ControlServer::cmdCrashClear(const CommandContext& ctx) {
 String ControlServer::cmdCheckUpdate(const CommandContext& ctx) {
   const String& cmd = ctx.cmd;
   const String& request = ctx.request;
+  if (wifi_ != nullptr && wifi_->wired()) {
+    // On the USB cable the radio is off (PROTOCOL.md 9): update after unplugging.
+    return error(cmd, "usb_wired_radio_off");
+  }
   if (espNowOta_ != nullptr) {
     // Direct mode: the manifest lives behind a Hub round trip, so this
     // can only start the check -- the result lands in update_state a
@@ -461,6 +465,10 @@ String ControlServer::cmdCheckUpdate(const CommandContext& ctx) {
 String ControlServer::cmdApplyUpdate(const CommandContext& ctx) {
   const String& cmd = ctx.cmd;
   const String& request = ctx.request;
+  if (wifi_ != nullptr && wifi_->wired()) {
+    // On the USB cable the radio is off (PROTOCOL.md 9): update after unplugging.
+    return error(cmd, "usb_wired_radio_off");
+  }
   if (espNowOta_ != nullptr) {
     const bool started = espNowOta_->requestApply(requestedManifestUrl(request));
     String data = "{";

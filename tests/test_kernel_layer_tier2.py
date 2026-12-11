@@ -445,7 +445,7 @@ class AppOutputArbitrationTests(unittest.TestCase):
     def test_apps_only_replace_a_healthy_online_pattern(self):
         impl = read("LedController.cpp")
         rule = impl[impl.index("bool LedController::appMayOverride") : impl.index("const char* LedController::signalName")]
-        allowed = {"Online", "ChargingOrMissing", "ChargeDone"}
+        allowed = {"Online", "ChargingOrMissing", "ChargeDone", "UsbOnline"}
         import re
         self.assertEqual(set(re.findall(r"case LedSignal::(\w+):", rule)), allowed)
         service = impl[impl.index("void LedController::service") : impl.index("void LedController::setSignal")]

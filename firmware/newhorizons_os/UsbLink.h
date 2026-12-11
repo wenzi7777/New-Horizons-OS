@@ -11,6 +11,8 @@
 
 #include <Arduino.h>
 
+#include <functional>
+
 #include "StreamTransport.h"
 #include "UsbFrameCodec.h"
 
@@ -29,6 +31,17 @@ class UsbLink {
   void service(uint32_t nowMs);
 
   bool open() const { return open_; }
+  // The first moments after the link opened (the status LED's "switching to
+  // USB" blink).
+  bool linking(uint32_t nowMs) const { return open_ && nowMs - openedAtMs_ < kLinkingMs; }
+  // Called when the link opens (with the host's relay id, "" from an older
+  // host) and when it closes: the device goes quiet on its radio while
+  // wired and comes back on it once unplugged.
+  void setHooks(std::function<void(const String& relayId)> onOpen, std::function<void()> onClose) {
+    onOpen_ = std::move(onOpen);
+    onClose_ = std::move(onClose);
+  }
+  const String& relayId() const { return relayId_; }
   // A whole frame or nothing; false when the port's buffer has no room
   // (sensor data is lossy by design: the next frame comes soon).
   bool sendStream(const uint8_t* data, size_t len);
@@ -44,7 +57,17 @@ class UsbLink {
   void openLink(bool pauseCharge, uint32_t nowMs);
   void closeLink(const char* reason);
   void sendHello();
-  bool writeFrame(uint8_t type, const uint8_t* body, size_t len, bool mayWait);
+  // waitMs 0: the whole frame now or nothing. Otherwise waits up to waitMs
+  // for room (a frame torn by the deadline is ended with a delimiter).
+  bool writeFrame(uint8_t type, const uint8_t* body, size_t len, uint32_t waitMs);
+  void serviceUnplug(uint32_t nowMs);
+
+  static constexpr uint32_t kLinkingMs = 1500;
+  std::function<void(const String&)> onOpen_;
+  std::function<void()> onClose_;
+  String relayId_;
+  uint32_t openedAtMs_ = 0;
+  uint32_t unpluggedSinceMs_ = 0;
 
   ControlServer* control_ = nullptr;
   ClockService* clock_ = nullptr;

@@ -150,6 +150,7 @@ bool LedController::appMayOverride(LedSignal signal) {
     case LedSignal::Online:
     case LedSignal::ChargingOrMissing:
     case LedSignal::ChargeDone:
+    case LedSignal::UsbOnline:
       return true;
     default:
       return false;
@@ -165,6 +166,8 @@ const char* LedController::signalName(LedSignal signal) {
     case LedSignal::EspNowConnecting: return "espnow_connecting";
     case LedSignal::FindMePending: return "findme_pending";
     case LedSignal::Online: return "online";
+    case LedSignal::UsbLinking: return "usb_linking";
+    case LedSignal::UsbOnline: return "usb_online";
     case LedSignal::Maintenance: return "maintenance";
     case LedSignal::SafeMode: return "safe_mode";
     case LedSignal::OtaActive: return "ota_active";
@@ -277,6 +280,10 @@ LedController::Pattern LedController::patternFor(LedSignal signal) const {
       return {PatternMode::BlinkBurst, LedPalette::Error, LedPalette::Off, 800, 80, 120, 3, 1400, 0, 255};
     case LedSignal::ActionButtonIdentify:
       return {PatternMode::BlinkBurst, LedPalette::White, LedPalette::Off, 900, 120, 100, 3, 920, 0, 255};
+    case LedSignal::UsbLinking:
+      return {PatternMode::BlinkBurst, LedPalette::White, LedPalette::Off, 240, 110, 0, 1, 0, 0, 255};
+    case LedSignal::UsbOnline:
+      return {PatternMode::AccentBurst, LedPalette::White, LedPalette::Online, 3000, 90, 130, 2, 0, 0, 255};
     case LedSignal::Off:
     default:
       return {PatternMode::Off, LedPalette::Off, LedPalette::Off, 0, 0, 0, 0, 0, 0, 0};
@@ -303,9 +310,11 @@ LedColor LedController::colorFor(LedSignal signal, uint32_t nowMs) const {
       return scaleColor(pattern.color, static_cast<uint8_t>(level));
     }
     case PatternMode::BlinkBurst:
-    case PatternMode::AlternateBurst: {
+    case PatternMode::AlternateBurst:
+    case PatternMode::AccentBurst: {
+      const LedColor between = pattern.mode == PatternMode::AccentBurst ? pattern.alternate : LedPalette::Off;
       if (!pattern.flashes || !pattern.onMs) {
-        return LedPalette::Off;
+        return between;
       }
       const uint32_t cycleMs = pattern.intervalMs ? nowMs % pattern.intervalMs : nowMs;
       const uint32_t stepMs = static_cast<uint32_t>(pattern.onMs) + pattern.gapMs;
@@ -318,7 +327,7 @@ LedColor LedController::colorFor(LedSignal signal, uint32_t nowMs) const {
           return pattern.color;
         }
       }
-      return LedPalette::Off;
+      return between;
     }
     case PatternMode::Off:
     default:

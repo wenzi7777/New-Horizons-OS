@@ -77,6 +77,12 @@ enum class LedSignal : uint8_t {
   // table (mirrored into newhorizons_hub/) stays a single source of
   // truth for both sketches.
   UplinkDegraded,
+  // On a relay's USB cable (UsbLink, PROTOCOL.md 9): switching to it (white
+  // fast blink for the link's first moments), then linked (green with a
+  // white double flash every 3 s). Unplugging goes back to the boot
+  // transport's own search patterns (blue / orange breathe), then green.
+  UsbLinking,
+  UsbOnline,
 };
 
 enum class PatternMode : uint8_t {
@@ -85,6 +91,8 @@ enum class PatternMode : uint8_t {
   Breathe,
   BlinkBurst,
   AlternateBurst,
+  // Like BlinkBurst, but between the flashes it shows `alternate` instead of off.
+  AccentBurst,
 };
 
 class LedController {

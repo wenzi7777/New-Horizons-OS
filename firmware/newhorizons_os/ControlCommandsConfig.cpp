@@ -420,6 +420,11 @@ String ControlServer::cmdSetWifi(const CommandContext& ctx) {
   if (!wifi_->applyCredentials(ssid, password)) {
     return error(cmd, "wifi_connect_failed");
   }
+  if (wifi_->wired()) {
+    // On the USB cable: saved and tested, the radio is off again; it joins
+    // once unplugged (PROTOCOL.md 9).
+    return ok(cmd, "wifi_verified", wifi_->lastTestJson());
+  }
   return ok(cmd, "wifi_updated", wifi_->statusJson());
 }
 

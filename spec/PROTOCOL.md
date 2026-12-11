@@ -349,20 +349,42 @@ are at most `max_body` bytes. `fixtures/usb_frames.json` pins both codecs.
 
 | Type | Direction | Body |
 |---|---|---|
-| `hello` 0x01 | device → host | JSON: `device_uid`, `model`, `board`, `firmware`, `transport` (boot mode), `link_caps` {`stream`, `usb_clean`}, `max_rate_bps`, `charge_paused` |
+| `hello` 0x01 | device → host | JSON: `device_uid`, `model`, `board`, `firmware`, `transport` (boot mode), `link_caps` {`stream`, `usb_clean`}, `max_rate_bps`, `charge_paused`, `radio_off` |
 | `command` 0x02 | host → device | the UDP command envelope (section 2) |
 | `control` 0x03 | device → host | `ack`, then `result` — the UDP replies, never `result_chunk` |
 | `link` 0x04 | both | JSON `{"op":...}`, below |
 | `stream` 0x10 | device → host | one whole sensor or heartbeat packet (section 3) |
 | `time` 0x12 | both | TIME_REQ up, TIME_RESP down (section 4) |
 
-**Link ops.** The host sends `{"op":"open","pause_charge":bool}`; the device
-answers with `hello` and from then on sends every sensor packet and heartbeat
-over USB (not UDP / ESP-NOW), and asks the host for time. The host sends
-`{"op":"ping"}` every `ping_interval_ms`; the device answers
-`{"op":"pong","charge_paused":bool}`. `{"op":"close"}`, or no ping for
-`link_timeout_ms`, closes the link: the stream returns to the boot transport.
-Commands over UDP or ESP-NOW keep working while the link is open.
+**Link ops.** The host sends
+`{"op":"open","pause_charge":bool,"relay_id":"studio-…","relay_name":"…"}`; the
+device answers with `hello` and from then on sends every sensor packet and
+heartbeat over USB (not UDP / ESP-NOW), and asks the host for time. The host
+sends `{"op":"ping"}` every `ping_interval_ms`; the device answers
+`{"op":"pong","charge_paused":bool}`. A device that rebooted under an open port
+answers a ping with `{"op":"closed"}` (a `link` frame), and the host opens
+again. `{"op":"close"}`, no ping for `link_timeout_ms`, or (native USB) the bus
+gone for 300 ms closes the link.
+
+**Radio while wired** (firmware v2.10.0-beta.2): a Wi-Fi boot turns the radio
+off while the link is open — no association, no reconnects, no setup AP, no
+FindMe, no UDP. Just before, if it was attached to another relay, it sends that
+relay one FindMe discover (unicast and broadcast) naming the cable's host:
+`current_gateway_id` = the `relay_id` from `open`, `current_priority` 200,
+`link` `"usb"`; the old owner yields at once (section 1). `wifi_scan` turns the
+station on for the scan (off again 30 s after it ends; a failed scan answers
+`"error":"scan_failed"` beside the last list); `set_wifi` saves, joins the
+network to test it and answers `wifi_verified` with
+`{connected, verified, ip, rssi, ssid, wired:true}`, then turns the radio off
+again. `check_update` / `apply_update` answer `usb_wired_radio_off`. An ESP-NOW
+boot keeps its radio but stays quiet (the Hub lists it offline). When the link
+closes the device returns to its boot transport and searches for a relay again
+(the cable's host owns it, so it usually comes straight back there over Wi-Fi).
+Commands therefore reach a wired device only over USB.
+
+**Status LED while wired:** `usb_linking` (white fast blink, the link's first
+1.5 s), then `usb_online` (green, a white double flash every 3 s), ahead of the
+charge colours; safe and maintenance mode still show.
 
 `pause_charge` suspends battery charging (BQ25180) while the link is open,
 since charge current through the board's ground offsets readings on boards
