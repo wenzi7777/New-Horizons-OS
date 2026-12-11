@@ -36,7 +36,7 @@ class ClockService {
   // ESP-NOW mode.
   void attachHub(EspNowPairing* pairing, AirtimeArbiter* arbiter);
   // WiFi mode: the Gateway is reached the same way sensor frames are.
-  void attachGateway(UdpStreamTransport* transport);
+  void attachGateway(StreamTransport* transport);
   // TIME_RESP receive paths; `t4MonoUs` stamped as soon as it was seen.
   void onHubTimeResponse(const uint8_t* data, size_t len, int64_t t4MonoUs) {
     hub_.onResponse(data, len, t4MonoUs);

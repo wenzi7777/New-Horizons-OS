@@ -63,6 +63,9 @@ class SetupPortal {
   void stop();
   void service();
   bool active() const { return active_; }
+  // The page's network list, for another client of the device (the USB
+  // link's wifi_scan): `refresh` starts a scan as the page's button does.
+  String scanJson(bool refresh);
 
  private:
   enum class TestState : uint8_t { Idle, Connecting, Ok, Failed };

@@ -35,7 +35,7 @@ void ClockService::attachHub(EspNowPairing* pairing, AirtimeArbiter* arbiter) {
   hub_.attach(&hubLink_);
 }
 
-void ClockService::attachGateway(UdpStreamTransport* transport) {
+void ClockService::attachGateway(StreamTransport* transport) {
   gatewayLink_.attach(transport);
   gateway_.attach(&gatewayLink_);
 }

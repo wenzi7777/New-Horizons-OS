@@ -20,6 +20,13 @@ class WireSpecTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_usb_frame_fixtures_are_current(self):
+        result = subprocess.run(
+            [sys.executable, str(REPO / "firmware" / "scripts" / "gen_usb_fixtures.py"), "--check"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

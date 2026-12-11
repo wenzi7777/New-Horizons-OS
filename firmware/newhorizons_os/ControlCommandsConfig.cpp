@@ -423,6 +423,12 @@ String ControlServer::cmdSetWifi(const CommandContext& ctx) {
   return ok(cmd, "wifi_updated", wifi_->statusJson());
 }
 
+// wifi_scan
+String ControlServer::cmdWifiScan(const CommandContext& ctx) {
+  const bool refresh = extractBool(ctx.request, "refresh", false);
+  return ok(ctx.cmd, "wifi_scan", wifi_->scanJson(refresh));
+}
+
 // set_charge_profile
 String ControlServer::cmdSetChargeProfile(const CommandContext& ctx) {
   const String& cmd = ctx.cmd;

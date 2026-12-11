@@ -6,7 +6,7 @@
 #include "PacketWire.h"
 
 #ifndef NHOS_FIRMWARE_VERSION
-#define NHOS_FIRMWARE_VERSION "v2.9.0"
+#define NHOS_FIRMWARE_VERSION "v2.10.0-beta.1"
 #endif
 
 namespace nhos {
@@ -82,6 +82,10 @@ static constexpr uint32_t kWifiReconnectMs = 10000;
 // order of magnitude as kEspNowPairingTimeoutMs for consistency -- not a
 // tuned promise.
 static constexpr uint32_t kWifiReconnectFallbackMs = 120000;
+// wifi_scan (USB link): the same pacing and list size as the setup page.
+static constexpr uint32_t kWifiRescanMinIntervalMs = 10000;
+static constexpr uint32_t kWifiScanMsPerChannel = 120;
+static constexpr size_t kWifiMaxListedNetworks = 16;
 static constexpr uint32_t kBootWifiSetupWindowMs = 3000;
 static constexpr uint8_t kSafeModeBootFailures = 3;
 static constexpr size_t kDefaultLogMaxBytes = 12 * 1024;

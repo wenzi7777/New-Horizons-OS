@@ -43,6 +43,7 @@ namespace nhos {
 
 class PowerStateManager;
 class EspNowOtaReceiver;
+class UsbLink;
 
 class ControlServer {
  public:
@@ -69,6 +70,11 @@ class ControlServer {
   // back to the Hub -- see the .cpp for why this differs from
   // serviceUdpCommand()'s ack-then-fire-and-forget shape.
   String serviceEspNowCommand(const uint8_t* data, size_t len);
+  // USB link (spec/PROTOCOL.md 9): the UDP command envelope, answered on
+  // the link with an ack and then the whole result (never chunked).
+  void serviceUsbCommand(const uint8_t* data, size_t len, UsbLink& link);
+  void setUsbLink(UsbLink* link) { usbLink_ = link; }
+  String deviceUidString() const;
 
   // Wired once from newhorizons_os.ino's setup(), only in ESP-NOW/Direct
   // mode. When set, `check_update`/`apply_update` drive the Hub-relayed
@@ -159,6 +165,7 @@ class ControlServer {
   String cmdSetStreamBuffer(const CommandContext& ctx);
   String cmdSetMatrixLayout(const CommandContext& ctx);
   String cmdSetWifi(const CommandContext& ctx);
+  String cmdWifiScan(const CommandContext& ctx);
   String cmdFindmeDiscover(const CommandContext& ctx);
   String cmdFindmeSwitchGateway(const CommandContext& ctx);
   String cmdSetChargeProfile(const CommandContext& ctx);
@@ -249,7 +256,6 @@ class ControlServer {
   String error(const String& command, const String& message) const;
   // An error that still carries data (e.g. warnings about a failed restore).
   String error(const String& command, const String& message, const String& data) const;
-  String deviceUidString() const;
   String commandName(const String& request) const;
   String scanTimingStatusJson() const;
   String layoutStatusJson() const;
@@ -297,6 +303,7 @@ class ControlServer {
   // Holds the previous run-time counters, so CPU shares are per-interval.
   ThreadMonitor threads_;
   FindMeClient* findme_ = nullptr;
+  UsbLink* usbLink_ = nullptr;
   PowerManager* power_ = nullptr;
   BatteryGaugeManager* batteryGauge_ = nullptr;
   VrefManager* vref_ = nullptr;

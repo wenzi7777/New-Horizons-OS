@@ -196,6 +196,13 @@ done
 "$BUILD_DIR/test_version_compare" "$SCRIPT_DIR/../spec/fixtures/versions.json"
 
 "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
+  "$SCRIPT_DIR/test_usb_frame_codec.cpp" \
+  "$CORE_DIR/UsbFrameCodec.cpp" \
+  -o "$BUILD_DIR/test_usb_frame_codec"
+
+"$BUILD_DIR/test_usb_frame_codec" "$SCRIPT_DIR/../spec/fixtures/usb_frames.json"
+
+"$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
   -I"$FIRMWARE_DIR" -I"$CORE_DIR" \
   "$SCRIPT_DIR/test_update_channel.cpp" \
   -o "$BUILD_DIR/test_update_channel"

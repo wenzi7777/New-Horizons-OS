@@ -2,7 +2,7 @@
 
 # Device commands
 
-106 commands, in dispatch-table order. A device reports the same table at run time
+107 commands, in dispatch-table order. A device reports the same table at run time
 with the `commands` command (firmware v1.15.0+). See PROTOCOL.md for the request and
 reply envelope.
 
@@ -63,6 +63,7 @@ Flags:
 | `set_stream_buffer` |  | Enable or disable the packet ring buffer and choose standard or extended depth. |
 | `set_matrix_layout` |  | Configure active analog and select pins. |
 | `set_wifi` | internal | Store WiFi credentials and reconnect. |
+| `wifi_scan` | quiet, internal | Nearby WiFi networks for setting up over USB; refresh=true starts a scan, then poll until scanning is false. |
 | `findme_discover` |  | Run FindMe and attach to a New Horizons Gateway on the local network. |
 | `findme_switch_gateway` |  | Ask the device to rerun FindMe with a preferred gateway claim. |
 | `set_charge_profile` |  | Configure the charging profile. Profiles: ultra_slow (100mA), slow (200mA), balanced (250mA), fast (300mA), extreme (350mA). |

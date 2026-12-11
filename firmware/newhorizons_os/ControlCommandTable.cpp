@@ -103,6 +103,8 @@ const CommandSpec* ControlServer::commandTable(size_t& count) {
        "Configure active analog and select pins."},
       {"set_wifi", &ControlServer::cmdSetWifi, kCmdInternal,
        "Store WiFi credentials and reconnect."},
+      {"wifi_scan", &ControlServer::cmdWifiScan, kCmdInternal | kCmdQuietLed,
+       "Nearby WiFi networks for setting up over USB; refresh=true starts a scan, then poll until scanning is false."},
       {"findme_discover", &ControlServer::cmdFindmeDiscover, 0,
        "Run FindMe and attach to a New Horizons Gateway on the local network."},
       {"findme_switch_gateway", &ControlServer::cmdFindmeSwitchGateway, 0,

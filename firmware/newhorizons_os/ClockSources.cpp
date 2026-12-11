@@ -7,7 +7,7 @@
 #include "AirtimeArbiter.h"
 #include "ClockService.h"
 #include "EspNowPairing.h"
-#include "UdpStreamTransport.h"
+#include "StreamTransport.h"
 
 namespace {
 nhos::SntpClockSource* g_sntpSource = nullptr;

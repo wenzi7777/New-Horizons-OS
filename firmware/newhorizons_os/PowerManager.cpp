@@ -234,6 +234,17 @@ bool PowerManager::setChargeCeilingMa(uint16_t ceilingMa, uint16_t& actualMa) {
 }
 
 bool PowerManager::setChargingPaused(bool paused) {
+  gaugePause_ = paused;
+  return applyChargePause();
+}
+
+bool PowerManager::setUsbChargeHold(bool hold) {
+  usbHold_ = hold;
+  return applyChargePause();
+}
+
+bool PowerManager::applyChargePause() {
+  const bool paused = gaugePause_ || usbHold_;
   if (!supportsChargeProfiles()) {
     return false;
   }

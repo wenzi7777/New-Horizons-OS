@@ -56,5 +56,25 @@
     "flags": {
       "synced": "0x01"
     }
+  },
+  "usb_link": {
+    "_comment": "USB link (PROTOCOL.md 9): frames on the device's USB serial port, beside its plain-text log. Each frame is 0x00, COBS(type u8 | body | CRC-16/CCITT-FALSE u16 big-endian over type+body), 0x00. Bytes that do not decode are log text. Bodies: hello/link JSON; command/control JSON (the UDP envelopes, results never chunked); stream = a whole NHO packet; time = TIME_REQ/TIME_RESP bytes.",
+    "delimiter": "0x00",
+    "max_body": 24576,
+    "crc_init": "0xFFFF",
+    "crc_poly": "0x1021",
+    "uart_baud": 115200,
+    "ping_interval_ms": 1000,
+    "link_timeout_ms": 3000,
+    "usb_vid": "0x303A",
+    "types": {
+      "_comment": "host->device: command, link. device->host: hello, control. both ways: time (REQ up, RESP down). device->host: stream.",
+      "hello": "0x01",
+      "command": "0x02",
+      "control": "0x03",
+      "link": "0x04",
+      "stream": "0x10",
+      "time": "0x12"
+    }
   }
 }

@@ -91,7 +91,7 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn("kCols = NHOS_BOARD_COLS", config)
         self.assertIn("kDefaultUpdateManifestUrl[] =", config)
         self.assertIn("kFirmwareVersion[] = NHOS_FIRMWARE_VERSION", config)
-        self.assertRegex(config, r'#define NHOS_FIRMWARE_VERSION "v\d+\.\d+\.\d+"')
+        self.assertRegex(config, r'#define NHOS_FIRMWARE_VERSION "v\d+\.\d+\.\d+(-beta\.\d+)?"')
         self.assertNotIn('kFirmwareVersion[] = "v0.5.0-arduino"', config)
 
     def test_ota_accepts_the_pre_rename_board_name(self):
@@ -577,7 +577,10 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn("WiFi.RSSI(i)", portal)
         self.assertIn("WiFi.encryptionType(i)", portal)
         self.assertIn("tidyWifiScan", portal)
-        self.assertNotIn("scanNetworks", wifi)
+        # wifi_scan (USB link) uses the portal's list while the portal is
+        # open, so the two never scan the radio at once.
+        scan = wifi[wifi.index("String WifiManager::scanJson("):]
+        self.assertLess(scan.index("return portal_.scanJson(refresh);"), scan.index("WiFi.scanNetworks(true,"))
 
     def test_serial_boot_log_has_operational_milestones(self):
         sketch = read_firmware("newhorizons_os.ino")

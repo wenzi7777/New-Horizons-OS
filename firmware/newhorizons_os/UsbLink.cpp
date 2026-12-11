@@ -1,0 +1,264 @@
+#include "UsbLink.h"
+
+#include <esp_timer.h>
+
+#include "BoardConfig.h"
+#include "ClockService.h"
+#include "Config.h"
+#include "ControlServer.h"
+#include "JsonUtils.h"
+#include "PowerManager.h"
+#include "TimeWireConstants.h"
+
+namespace nhos {
+
+namespace {
+
+// Bytes read per service() pass, so a flood cannot hold the loop.
+constexpr size_t kMaxReadPerPass = 2048;
+// A reply that cannot be written within this long is abandoned (torn): the
+// host has stopped reading. The host retries its command.
+constexpr uint32_t kControlWriteDeadlineMs = 250;
+// Frames up to this size are encoded on the stack; bigger ones (status,
+// file chunks) on the heap.
+constexpr size_t kStackFrame = 1536;
+// Port buffers: a large reply drains at USB speed while the loop waits on
+// it; the stream needs a few frames of slack.
+constexpr size_t kTxBuffer = 4096;
+constexpr size_t kRxBuffer = 1024;
+
+#if NHOS_BOARD_HAS_NATIVE_USB
+constexpr uint32_t kMaxRateBps = 8000000;  // full-speed USB CDC, nominal
+#else
+constexpr uint32_t kMaxRateBps = kUsbUartBaud;
+#endif
+
+}  // namespace
+
+void UsbLink::configureSerialBuffers() {
+  Serial.setRxBufferSize(kRxBuffer);
+  Serial.setTxBufferSize(kTxBuffer);
+}
+
+void UsbLink::begin(ControlServer& control, ClockService& clock, PowerManager& power, const char* bootTransport) {
+  control_ = &control;
+  clock_ = &clock;
+  power_ = &power;
+  bootTransport_ = bootTransport;
+}
+
+void UsbLink::service(uint32_t nowMs) {
+  size_t budget = kMaxReadPerPass;
+  while (budget-- > 0 && Serial.available() > 0) {
+    const int c = Serial.read();
+    if (c < 0) {
+      break;
+    }
+    const auto result = reader_.push(static_cast<uint8_t>(c));
+    if (result == UsbFrameReader::Result::Frame) {
+      handleFrame(reader_.type(), reader_.body(), reader_.bodyLen(), esp_timer_get_time());
+    } else if (result == UsbFrameReader::Result::Junk) {
+      ++junkFrames_;
+    }
+  }
+  if (open_ && nowMs - lastPingMs_ > kUsbLinkTimeoutMs) {
+    closeLink("ping_timeout");
+  }
+}
+
+void UsbLink::handleFrame(uint8_t type, const uint8_t* body, size_t len, int64_t rxMonoUs) {
+  switch (type) {
+    case kUsbTypeLink:
+      handleLink(String(reinterpret_cast<const char*>(body), len), millis());
+      break;
+    case kUsbTypeCommand:
+      if (control_) {
+        control_->serviceUsbCommand(body, len, *this);
+      }
+      break;
+    case kUsbTypeTime:
+      if (open_ && clock_ && len == kEspNowTimeRespLen && body[0] == kEspNowTimeRespMagic) {
+        clock_->onGatewayTimeResponse(body, len, rxMonoUs);
+      }
+      break;
+    default:
+      ++junkFrames_;  // not ours to receive
+      break;
+  }
+}
+
+void UsbLink::handleLink(const String& json, uint32_t nowMs) {
+  const String op = jsonExtractString(json, "op");
+  if (op == "open") {
+    bool pauseCharge = false;
+    jsonExtractBool(json, "pause_charge", pauseCharge);
+    openLink(pauseCharge, nowMs);
+    sendHello();
+  } else if (op == "ping") {
+    lastPingMs_ = nowMs;
+    if (!open_) {
+      // The device rebooted under an open port: tell the host to open again.
+      sendControl(F("{\"op\":\"closed\"}"));
+      return;
+    }
+    String pong = F("{\"op\":\"pong\",\"charge_paused\":");
+    pong += chargeHeld_ ? "true" : "false";
+    pong += '}';
+    writeFrame(kUsbTypeLink, reinterpret_cast<const uint8_t*>(pong.c_str()), pong.length(), true);
+  } else if (op == "close") {
+    closeLink("host_closed");
+  }
+}
+
+void UsbLink::openLink(bool pauseCharge, uint32_t nowMs) {
+  lastPingMs_ = nowMs;
+  if (!open_) {
+    open_ = true;
+    ++opens_;
+    Serial.println(F("usb_link_open"));
+  }
+  if (pauseCharge != chargeHeld_ && power_) {
+    power_->setUsbChargeHold(pauseCharge);
+    chargeHeld_ = pauseCharge;
+  }
+  if (clock_) {
+    clock_->requestSync(true);  // the time server is now the host
+  }
+}
+
+void UsbLink::closeLink(const char* reason) {
+  if (!open_) {
+    return;
+  }
+  open_ = false;
+  if (chargeHeld_ && power_) {
+    power_->setUsbChargeHold(false);
+  }
+  chargeHeld_ = false;
+  Serial.print(F("usb_link_closed reason="));
+  Serial.println(reason);
+  if (clock_) {
+    clock_->requestSync(true);  // back to the boot transport's server
+  }
+}
+
+void UsbLink::sendHello() {
+  if (!control_) {
+    return;
+  }
+  const String uid = control_->deviceUidString();
+  String hello;
+  hello.reserve(384);
+  bool first = true;
+  hello += '{';
+  jsonStringField(hello, "device_uid", uid, first);
+  jsonStringField(hello, "device_name", String("NHOS-") + uid, first);
+  jsonStringField(hello, "hardware_model", kHardwareModel, first);
+  jsonStringField(hello, "firmware_version", kFirmwareVersion, first);
+  jsonStringField(hello, "transport", bootTransport_, first);
+  jsonBoolField(hello, "native_usb", NHOS_BOARD_HAS_NATIVE_USB != 0, first);
+  jsonUnsignedField(hello, "max_rate_bps", kMaxRateBps, first);
+  jsonBoolField(hello, "charge_paused", chargeHeld_, first);
+  // usb_clean: readings are not disturbed by USB power. No board yet
+  // (spec/PROTOCOL.md 9); the host warns while it is false.
+  jsonRawField(hello, "link_caps", F("{\"stream\":true,\"usb_clean\":false}"), first);
+  hello += '}';
+  writeFrame(kUsbTypeHello, reinterpret_cast<const uint8_t*>(hello.c_str()), hello.length(), true);
+}
+
+bool UsbLink::sendStream(const uint8_t* data, size_t len) {
+  if (!open_) {
+    return false;
+  }
+  const bool sent = writeFrame(kUsbTypeStream, data, len, false);
+  if (sent) {
+    ++streamFrames_;
+  } else {
+    ++streamDrops_;
+  }
+  return sent;
+}
+
+bool UsbLink::sendTime(const uint8_t* data, size_t len) {
+  return open_ && writeFrame(kUsbTypeTime, data, len, false);
+}
+
+bool UsbLink::sendControl(const String& json) {
+  return writeFrame(kUsbTypeControl, reinterpret_cast<const uint8_t*>(json.c_str()), json.length(), true);
+}
+
+bool UsbLink::writeFrame(uint8_t type, const uint8_t* body, size_t len, bool mayWait) {
+  const size_t cap = usbEncodedMaxLen(len);
+  uint8_t stackBuf[kStackFrame];
+  uint8_t* buf = cap <= sizeof(stackBuf) ? stackBuf : static_cast<uint8_t*>(malloc(cap));
+  if (buf == nullptr) {
+    return false;
+  }
+  const size_t n = usbEncodeFrame(type, body, len, buf, cap);
+  bool ok = n > 0;
+  if (ok && !mayWait) {
+    // All or nothing: a partial write would tear the frame.
+    ok = static_cast<size_t>(Serial.availableForWrite()) >= n && Serial.write(buf, n) == n;
+  } else if (ok) {
+    size_t done = 0;
+    const uint32_t started = millis();
+    while (done < n) {
+      const int room = Serial.availableForWrite();
+      if (room > 0) {
+        const size_t chunk = min(static_cast<size_t>(room), n - done);
+        done += Serial.write(buf + done, chunk);
+        continue;
+      }
+      if (millis() - started > kControlWriteDeadlineMs) {
+        break;
+      }
+      delay(1);
+    }
+    ok = done == n;
+    if (!ok && done > 0) {
+      ++tornWrites_;
+      // End the torn frame now, so the next one starts clean.
+      Serial.write(kUsbFrameDelimiter);
+    }
+  }
+  if (buf != stackBuf) {
+    free(buf);
+  }
+  return ok;
+}
+
+String UsbLink::statusJson() const {
+  String out;
+  out.reserve(200);
+  bool first = true;
+  out += '{';
+  jsonBoolField(out, "open", open_, first);
+  jsonBoolField(out, "charge_paused", chargeHeld_, first);
+  jsonUnsignedField(out, "opens", opens_, first);
+  jsonUnsignedField(out, "stream_frames", streamFrames_, first);
+  jsonUnsignedField(out, "stream_drops", streamDrops_, first);
+  jsonUnsignedField(out, "junk_frames", junkFrames_, first);
+  jsonUnsignedField(out, "rx_overflows", reader_.overflows(), first);
+  jsonUnsignedField(out, "torn_writes", tornWrites_, first);
+  out += '}';
+  return out;
+}
+
+bool LinkedStreamTransport::ready() const {
+  if (usb_ && usb_->open()) {
+    return true;
+  }
+  return base_ != nullptr && base_->ready();
+}
+
+bool LinkedStreamTransport::sendFrame(const uint8_t* data, size_t len) {
+  if (usb_ && usb_->open()) {
+    if (len == kEspNowTimeReqLen && data[0] == kEspNowTimeReqMagic) {
+      return usb_->sendTime(data, len);
+    }
+    return usb_->sendStream(data, len);
+  }
+  return base_ != nullptr && base_->sendFrame(data, len);
+}
+
+}  // namespace nhos

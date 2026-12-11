@@ -15,6 +15,7 @@
 #include "ReplyPacing.h"
 #include "UpdateChannel.h"
 #include "VersionCompare.h"
+#include "UsbLink.h"
 
 namespace nhos {
 
@@ -350,6 +351,78 @@ String ControlServer::serviceEspNowCommand(const uint8_t* data, size_t len) {
   }
   servicePendingApplyUpdate();
   return response;
+}
+
+void ControlServer::serviceUsbCommand(const uint8_t* data, size_t len, UsbLink& link) {
+  // The UDP envelope over the USB link (spec/PROTOCOL.md 9): the same ack
+  // before executing, so the host stops resending, then the same result --
+  // whole, since the link has no datagram size to fit. Run at once: a heavy
+  // command may delay one scan here, which UDP avoids by waiting for the gap
+  // after it (a USB host is one at a time, and this keeps replies in order).
+  if (!started_ || data == nullptr || len == 0 || data[0] != '{') {
+    return;
+  }
+  const String frame(reinterpret_cast<const char*>(data), len);
+  String typeStr;
+  if (!jsonExtractString(frame, "type", typeStr) || typeStr != "command") {
+    return;
+  }
+  long seq = 0;
+  jsonExtractInt(frame, "seq", seq);
+  const String requestId = jsonExtractString(frame, "request_id");
+  String payloadStr;
+  if (!jsonExtractObject(frame, "payload", payloadStr) || payloadStr.isEmpty()) {
+    return;
+  }
+  const String cmd = commandName(payloadStr);
+  const String logCmd = cmd.isEmpty() ? String("missing") : cmd;
+  const bool ackLed = acknowledgesOnLed(cmd, extractBool(payloadStr, "quiet", false));
+  Serial.print(F("control_command_received transport=usb cmd="));
+  Serial.print(logCmd);
+  Serial.print(F(" request_id="));
+  Serial.println(requestId);
+  if (leds_ && ackLed) {
+    leds_->showEvent(LedSignal::CommandReceived);
+    leds_->service(millis());
+  }
+  const String uid = deviceUidString();
+  String ack;
+  ack.reserve(100);
+  bool af = true;
+  ack += '{';
+  jsonStringField(ack, "type", "ack", af);
+  jsonStringField(ack, "device_uid", uid, af);
+  jsonSignedField(ack, "ack", seq, af);
+  jsonStringField(ack, "request_id", requestId, af);
+  ack += '}';
+  link.sendControl(ack);
+
+  const uint32_t startedMs = millis();
+  String response = processCommand(payloadStr);
+  const uint32_t durationMs = millis() - startedMs;
+  const bool responseOk = response.indexOf("\"ok\":true") >= 0;
+  Serial.print(F("control_command_finished transport=usb cmd="));
+  Serial.print(logCmd);
+  Serial.print(F(" ok="));
+  Serial.print(responseOk ? F("true") : F("false"));
+  Serial.print(F(" duration_ms="));
+  Serial.println(durationMs);
+  if (leds_ && ackLed) {
+    leds_->showEvent(responseOk ? LedSignal::CommandSuccess : LedSignal::CommandFailed);
+    leds_->service(millis());
+  }
+  String result;
+  result.reserve(response.length() + 120);
+  bool rf = true;
+  result += '{';
+  jsonStringField(result, "type", "result", rf);
+  jsonStringField(result, "device_uid", uid, rf);
+  jsonStringField(result, "request_id", requestId, rf);
+  jsonRawField(result, "payload", response, rf);
+  result += '}';
+  response = String();  // one copy at a time on the heap
+  link.sendControl(result);
+  servicePendingApplyUpdate();
 }
 
 // Large command responses (e.g. "status", ~2.5 KB) exceed a single UDP

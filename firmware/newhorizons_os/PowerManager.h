@@ -37,6 +37,10 @@ class PowerManager {
   // begin() and every profile write keep the current setting; a reboot
   // always comes back charging.
   bool setChargingPaused(bool paused);
+  // The USB link's hold (spec/PROTOCOL.md 9): charging stays off while a
+  // host streams over the cable. Independent of the gauge's pause above;
+  // charging resumes only when neither wants it off.
+  bool setUsbChargeHold(bool hold);
   bool chargingPaused() const { return chargingPaused_; }
   String profileName() const;
   String statusJson() const;
@@ -64,7 +68,10 @@ class PowerManager {
   ChargeProfile profile_ = ChargeProfile::Balanced;
   bool detected_ = false;
   bool configured_ = false;
-  bool chargingPaused_ = false;
+  bool chargingPaused_ = false;  // what the charger was last set to
+  bool gaugePause_ = false;
+  bool usbHold_ = false;
+  bool applyChargePause();
   uint16_t chargeCurrentMa_ = 250;
   uint16_t chargeCeilingMa_ = 0;  // 0 = no battery ceiling
   uint16_t inputLimitMa_ = 500;

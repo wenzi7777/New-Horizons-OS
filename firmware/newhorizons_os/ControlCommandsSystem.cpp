@@ -6,6 +6,7 @@
 #include "ControlServer.h"
 #include "MagnetometerManager.h"
 #include "EspNowOtaReceiver.h"
+#include "UsbLink.h"
 #include <esp_timer.h>
 #include <utility>
 #include <vector>
@@ -62,6 +63,7 @@ String ControlServer::cmdStatus(const CommandContext& ctx) {
   jsonRawField(data, "matrix_layout", scanner_->matrixLayoutJson(), first);
   jsonRawField(data, "runtime", runtime, first);
   jsonRawField(data, "wifi", wifi_->statusJson(), first);
+  jsonRawField(data, "usb_link", usbLink_ ? usbLink_->statusJson() : "{}", first);
   jsonRawField(data, "battery", batteryStatusJson(), first);
   jsonRawField(data, "battery_gauge", batteryGauge_ ? batteryGauge_->statusJson() : "{}", first);
 #if NHOS_BOARD_HAS_DAC_VREF

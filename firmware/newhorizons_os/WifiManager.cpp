@@ -39,6 +39,9 @@ void WifiManager::service() {
   if (suspended_) {
     return;
   }
+  if (scanning_) {
+    collectScan();
+  }
   if (setupActive_) {
     serviceSetupPortal();
     return;
@@ -128,6 +131,45 @@ void WifiManager::clearCredentials() {
   storage_->putString("wifi_ssid", "");
   storage_->putString("wifi_pass", "");
   startSetupAp();
+}
+
+String WifiManager::scanJson(bool refresh) {
+  if (setupActive_ && portalStarted_) {
+    return portal_.scanJson(refresh);
+  }
+  if (scanning_) {
+    collectScan();  // service() does not run in ESP-NOW mode
+  }
+  if (refresh && !scanning_ && (lastScanMs_ == 0 || millis() - lastScanMs_ >= kWifiRescanMinIntervalMs)) {
+    lastScanMs_ = millis();
+    if (WiFi.getMode() == WIFI_MODE_NULL) {
+      WiFi.mode(WIFI_STA);
+    }
+    scanning_ = WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) == WIFI_SCAN_RUNNING;
+  }
+  return String(wifiScanJson(networks_, scanning_).c_str());
+}
+
+void WifiManager::collectScan() {
+  const int16_t count = WiFi.scanComplete();
+  if (count == WIFI_SCAN_RUNNING) {
+    return;
+  }
+  scanning_ = false;
+  if (count < 0) {
+    return;  // failed: keep the previous list
+  }
+  std::vector<WifiScanEntry> raw;
+  raw.reserve(count);
+  for (int16_t i = 0; i < count; ++i) {
+    WifiScanEntry entry;
+    entry.ssid = WiFi.SSID(i).c_str();
+    entry.rssi = WiFi.RSSI(i);
+    entry.open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    raw.push_back(entry);
+  }
+  WiFi.scanDelete();
+  networks_ = tidyWifiScan(raw, kWifiMaxListedNetworks);
 }
 
 String WifiManager::statusJson() const {

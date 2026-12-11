@@ -158,6 +158,13 @@ void SetupPortal::handleScan() {
   sendJson(200, String(wifiScanJson(networks_, scanning_).c_str()));
 }
 
+String SetupPortal::scanJson(bool refresh) {
+  if (refresh && (lastScanMs_ == 0 || millis() - lastScanMs_ >= kRescanMinIntervalMs)) {
+    startScan();
+  }
+  return String(wifiScanJson(networks_, scanning_).c_str());
+}
+
 void SetupPortal::startScan() {
   if (scanning_ || testState_ == TestState::Connecting) {
     return;

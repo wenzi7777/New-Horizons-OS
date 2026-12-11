@@ -4,7 +4,8 @@
     firmware/scripts/gen_wire.py [--check] [--desktop DIR] [--gateway DIR]
 
 Writes (or with --check, compares):
-  this repo  firmware/libraries/nhos_core/src/PacketWireConstants.h, TimeWireConstants.h
+  this repo  firmware/libraries/nhos_core/src/PacketWireConstants.h, TimeWireConstants.h,
+             UsbLinkWireConstants.h
              (the library the firmware and the Hub both build with)
   Desktop    backend/newhorizons_backend/wire.py
   Gateway    newhorizons_gateway/wire.py, ts/packages/core/src/wire.ts
@@ -133,6 +134,34 @@ def time_header(spec: dict) -> str:
     return "\n".join(lines)
 
 
+def usb_header(spec: dict) -> str:
+    u = spec["usb_link"]
+    lines = [
+        f"// {NOTICE}",
+        f"// {DO_NOT_EDIT}",
+        "#pragma once",
+        "",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "",
+        "namespace nhos {",
+        "",
+        "// USB link (spec/PROTOCOL.md 9): 0x00 COBS(type | body | CRC16) 0x00.",
+        f"constexpr uint8_t kUsbFrameDelimiter = 0x{u['delimiter']:02X};",
+        f"constexpr size_t kUsbMaxBody = {u['max_body']};",
+        f"constexpr uint16_t kUsbCrcInit = 0x{u['crc_init']:04X};",
+        f"constexpr uint16_t kUsbCrcPoly = 0x{u['crc_poly']:04X};",
+        f"constexpr uint32_t kUsbUartBaud = {u['uart_baud']};",
+        f"constexpr uint32_t kUsbPingIntervalMs = {u['ping_interval_ms']};",
+        f"constexpr uint32_t kUsbLinkTimeoutMs = {u['link_timeout_ms']};",
+        f"constexpr uint16_t kUsbVid = 0x{u['usb_vid']:04X};",
+    ]
+    for name, value in u["types"].items():
+        lines.append(f"constexpr uint8_t kUsbType{camel(name)} = 0x{value:02X};")
+    lines += ["", "}  // namespace nhos", ""]
+    return "\n".join(lines)
+
+
 def python_module(spec: dict) -> str:
     p = spec["packet"]
     t = spec["time"]
@@ -185,8 +214,23 @@ def python_module(spec: dict) -> str:
         f"TIME_REQ_LEN = {t['req_len']}",
         f"TIME_RESP_LEN = {t['resp_len']}",
         f"TIME_FLAG_SYNCED = 0x{t['flags']['synced']:02X}",
-        "",
     ]
+    u = spec["usb_link"]
+    lines += [
+        "",
+        "# USB link frames (spec/PROTOCOL.md 9).",
+        f"USB_FRAME_DELIMITER = 0x{u['delimiter']:02X}",
+        f"USB_MAX_BODY = {u['max_body']}",
+        f"USB_CRC_INIT = 0x{u['crc_init']:04X}",
+        f"USB_CRC_POLY = 0x{u['crc_poly']:04X}",
+        f"USB_UART_BAUD = {u['uart_baud']}",
+        f"USB_PING_INTERVAL_MS = {u['ping_interval_ms']}",
+        f"USB_LINK_TIMEOUT_MS = {u['link_timeout_ms']}",
+        f"USB_VID = 0x{u['usb_vid']:04X}",
+    ]
+    for name, value in u["types"].items():
+        lines.append(f"USB_TYPE_{name.upper()} = 0x{value:02X}")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -210,12 +254,14 @@ def outputs(spec: dict) -> list[tuple[str, str | None, str, list[tuple[str, str]
     """(label, explicit dir or None, default sibling name, [(relative path, text)])."""
     packet = packet_header(spec)
     time = time_header(spec)
+    usb = usb_header(spec)
     py = python_module(spec)
     ts = ts_module(spec)
     return [
         ("firmware", str(REPO), "NewHorizonsOS-OTA", [
             ("firmware/libraries/nhos_core/src/PacketWireConstants.h", packet),
             ("firmware/libraries/nhos_core/src/TimeWireConstants.h", time),
+            ("firmware/libraries/nhos_core/src/UsbLinkWireConstants.h", usb),
         ]),
         ("desktop", None, "New-Horizons-Desktop", [("backend/newhorizons_backend/wire.py", py)]),
         ("gateway", None, "New-Horizons-Gateway", [

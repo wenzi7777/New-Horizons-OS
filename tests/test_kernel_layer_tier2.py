@@ -243,7 +243,8 @@ class ClockTests(unittest.TestCase):
         self.assertLess(handler.index("esp_timer_get_time()"), handler.index("udp.read("))
         self.assertIn("kEspNowTimeRespMagic", handler)
         self.assertIn("onGatewayTimeResponse", handler)
-        self.assertIn("deviceClock.attachGateway(&udpTransport)", sketch)
+        # Through linkedTransport: the USB link's host answers while it holds the device.
+        self.assertIn("deviceClock.attachGateway(&linkedTransport)", sketch)
 
     def test_gateway_outranks_ntp(self):
         core = read("ClockCore.cpp")
@@ -467,12 +468,12 @@ class AppOutputArbitrationTests(unittest.TestCase):
         # Quiet regardless, for callers from before the flag: the table's
         # kCmdQuietLed, set on exactly the polled reads.
         self.assertIn("(spec->flags & kCmdQuietLed) == 0", rule)
-        self.assertEqual(flagged("kCmdQuietLed"), {"app_view", "app_events", "thread_list", "sysmon"})
-        # All three transports (TCP, UDP, ESP-NOW) read the flag from the
+        self.assertEqual(flagged("kCmdQuietLed"), {"app_view", "app_events", "thread_list", "sysmon", "wifi_scan"})
+        # All four transports (TCP, UDP, ESP-NOW, USB) read the flag from the
         # command itself, and gate both flashes on it.
         self.assertEqual(control.count('extractBool(request, "quiet", false)'), 2)
-        self.assertEqual(control.count('extractBool(payloadStr, "quiet", false)'), 1)
-        self.assertEqual(control.count("if (leds_ && ackLed) {"), 6)
+        self.assertEqual(control.count('extractBool(payloadStr, "quiet", false)'), 2)
+        self.assertEqual(control.count("if (leds_ && ackLed) {"), 8)
         self.assertEqual(control.count("if (leds_) {\n    leds_->showEvent(LedSignal::CommandReceived);"), 0)
 
     def test_app_view_is_read_only_and_advertised(self):

@@ -12,7 +12,7 @@ namespace nhos {
 class AirtimeArbiter;
 class ClockService;
 class EspNowPairing;
-class UdpStreamTransport;
+class StreamTransport;
 
 // NTP via ESP-IDF's SNTP client. The library's weak sntp_sync_time() hook
 // is replaced (ClockSources.cpp) so a new NTP reading becomes a ClockCore
@@ -70,16 +70,16 @@ class EspNowTimeLink : public TimeExchangeLink {
   AirtimeArbiter* arbiter_ = nullptr;
 };
 
-// UDP to the Gateway, on the same socket and destination as sensor frames
-// (so it reaches whichever Gateway FindMe attached to).
+// To the relay the sensor frames go to: UDP to the Gateway FindMe attached
+// to, or the USB link while a host holds one (LinkedStreamTransport).
 class UdpTimeLink : public TimeExchangeLink {
  public:
-  void attach(UdpStreamTransport* transport) { transport_ = transport; }
+  void attach(StreamTransport* transport) { transport_ = transport; }
   bool linkUp() const override;
   bool send(const uint8_t* data, size_t len) override;
 
  private:
-  UdpStreamTransport* transport_ = nullptr;
+  StreamTransport* transport_ = nullptr;
 };
 
 // The device half of the time exchange (EspNowTimeWire.h), against a Hub or

@@ -48,6 +48,7 @@
 #include "Storage.h"
 #include "ClockService.h"
 #include "UdpStreamTransport.h"
+#include "UsbLink.h"
 #include "Watchdog.h"
 #include "WifiManager.h"
 
@@ -128,6 +129,10 @@ nhos::EspNowPairing* espNowPairing = nullptr;
 nhos::EspNowOtaReceiver* espNowOtaReceiver = nullptr;
 nhos::AirtimeArbiter* airtime = nullptr;
 nhos::StreamTransport* activeTransport = nullptr;
+// USB link (spec/PROTOCOL.md 9): while a host holds it, activeTransport
+// (linkedTransport) sends over the cable instead of the boot transport.
+nhos::UsbLink usbLink;
+nhos::LinkedStreamTransport linkedTransport;
 bool espNowMode = false;
 
 // Creates the ESP-NOW objects above, once, at boot. On failure nothing is
@@ -427,6 +432,10 @@ bool streamingGateOk() {
   if (control.maintenanceMode()) {
     return false;
   }
+  // The cable has no radio to share and needs no WiFi.
+  if (usbLink.open()) {
+    return true;
+  }
   // Sensor streaming yields to anything higher priority on the radio: an
   // OTA relay transferring chunks, or a control response being paced out.
   // Both used to be separate hardcoded checks here, each discovered the
@@ -612,7 +621,9 @@ void sendQueuedPacketIfAny() {
 // and EspNowStreamTransport's single-frame buffer would let a heartbeat
 // displace a sensor frame.
 void sendHeartbeatIfDue() {
-  if (espNowMode) {
+  if (usbLink.open()) {
+    // The host learns the device (and keeps it) from heartbeats, as a Gateway does.
+  } else if (espNowMode) {
     if (!espNowTransport->ready() || scanner.active()) {
       return;
     }
@@ -679,6 +690,7 @@ void taskFindMe() {
 }
 
 void taskControl() { control.service(); }
+void taskUsbLink() { usbLink.service(millis()); }
 void taskControlUdp() { control.serviceUdpCommand(udpTransport.udp()); }
 
 void taskTimeAndHeartbeat() {
@@ -1026,6 +1038,7 @@ void registerRuntimeTasks() {
     scheduler.registerTask("findme", &taskFindMe, false);
   }
   scheduler.registerTask("control", &taskControl, false);
+  scheduler.registerTask("usb_link", &taskUsbLink, false);
   // After control so a set_time/clock_sync is acted on in the same pass.
   scheduler.registerTask("clock", &taskClock, false);
   if (!espNowMode) {
@@ -1057,7 +1070,7 @@ void registerRuntimeTasks() {
   // device unreachable, its stream wedged or a power transition half done.
   // Names that this transport mode did not register are simply not found.
   static const char* const kProtectedTasks[] = {
-      "control", "control_udp", "wifi", "espnow", "heartbeat", "findme",
+      "control", "control_udp", "usb_link", "wifi", "espnow", "heartbeat", "findme",
       "time_heartbeat", "stream_queue", "power_transition",
   };
   for (const char* name : kProtectedTasks) {
@@ -1070,7 +1083,8 @@ void registerRuntimeTasks() {
 }  // namespace
 
 void setup() {
-  Serial.begin(115200);
+  nhos::UsbLink::configureSerialBuffers();
+  Serial.begin(nhos::kUsbUartBaud);
 #if NHOS_BOARD_HAS_NATIVE_USB && ARDUINO_USB_MODE
   // Native USB must never stall the real-time loop when the host has no
   // serial reader. Logs remain best-effort and resume when a reader opens.
@@ -1309,9 +1323,12 @@ void setup() {
     activeTransport = &udpTransport;
     // Time from the Gateway first (shared by every device behind it), NTP
     // as the fallback -- see ClockCore::submit()'s priority note.
-    deviceClock.attachGateway(&udpTransport);
+    deviceClock.attachGateway(&linkedTransport);
     logBoot(String("udp_stream_started port=") + String(nhos::kUdpStreamPort));
   }
+  // Every sender goes through linkedTransport from here on.
+  linkedTransport.attach(activeTransport, &usbLink);
+  activeTransport = &linkedTransport;
   ota.begin(storage);
   logBoot("boot_stage=ota_ready");
   serviceAutoOta(wifiConnected);
@@ -1328,6 +1345,8 @@ void setup() {
   // Heavy UDP commands wait for the gap after a scan only while scans will
   // actually happen (HeavyCommandPacing, ReplyPacing.h).
   control.setScanGate(&streamingGateOk);
+  usbLink.begin(control, deviceClock, power, espNowMode ? "espnow" : "wifi_udp");
+  control.setUsbLink(&usbLink);
   procFs.setArbiter(airtime);
   control.setServiceManager(&services);
   procFs.setServiceManager(&services);

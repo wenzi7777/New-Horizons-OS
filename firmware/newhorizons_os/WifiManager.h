@@ -23,6 +23,10 @@ class WifiManager {
   bool applyCredentials(const String& ssid, const String& password);
   void clearCredentials();
   String statusJson() const;
+  // wifi_scan: {"scanning":bool,"networks":[...]} (WifiScanList.h). Starts
+  // an asynchronous scan when `refresh`; the setup portal's own list while
+  // the portal is open (one scanner of the radio at a time).
+  String scanJson(bool refresh);
   void macBytes(uint8_t out[6]) const;
 
  private:
@@ -46,6 +50,10 @@ class WifiManager {
   // to 0 once reconnected. See service()'s kWifiReconnectFallbackMs check.
   uint32_t disconnectedSinceMs_ = 0;
   SetupPortal portal_;
+  std::vector<WifiScanEntry> networks_;
+  bool scanning_ = false;
+  uint32_t lastScanMs_ = 0;
+  void collectScan();
 };
 
 }  // namespace nhos
