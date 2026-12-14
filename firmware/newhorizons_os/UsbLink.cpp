@@ -63,11 +63,15 @@ void UsbLink::service(uint32_t nowMs) {
     }
     const auto result = reader_.push(static_cast<uint8_t>(c));
     if (result == UsbFrameReader::Result::Frame) {
-      handleFrame(reader_.type(), reader_.body(), reader_.bodyLen(), esp_timer_get_time());
+      handleFrame(reader_.type(), reader_.body(), reader_.bodyLen(), nowMs, esp_timer_get_time());
     } else if (result == UsbFrameReader::Result::Junk) {
       ++junkFrames_;
     }
   }
+  // Every time in a pass is this pass's nowMs (frames are stamped with it
+  // too): v2.10.0 stamped pings with a fresh millis(), later than nowMs, and
+  // the unsigned difference wrapped to ~4e9 -- every link closed ~0.1 s after
+  // it opened (seen on v1.0.F, whose frames trickle in at 115200).
   if (open_ && nowMs - lastPingMs_ > kUsbLinkTimeoutMs) {
     closeLink("ping_timeout");
   }
@@ -92,10 +96,10 @@ void UsbLink::serviceUnplug(uint32_t nowMs) {
 #endif
 }
 
-void UsbLink::handleFrame(uint8_t type, const uint8_t* body, size_t len, int64_t rxMonoUs) {
+void UsbLink::handleFrame(uint8_t type, const uint8_t* body, size_t len, uint32_t nowMs, int64_t rxMonoUs) {
   switch (type) {
     case kUsbTypeLink:
-      handleLink(String(reinterpret_cast<const char*>(body), len), millis());
+      handleLink(String(reinterpret_cast<const char*>(body), len), nowMs);
       break;
     case kUsbTypeCommand:
       if (control_) {

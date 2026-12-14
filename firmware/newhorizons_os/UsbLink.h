@@ -33,7 +33,11 @@ class UsbLink {
   bool open() const { return open_; }
   // The first moments after the link opened (the status LED's "switching to
   // USB" blink).
-  bool linking(uint32_t nowMs) const { return open_ && nowMs - openedAtMs_ < kLinkingMs; }
+  // Signed: a caller's nowMs may predate openedAtMs_ (taken earlier in its own
+  // task), which counts as still linking rather than wrapping to "long ago".
+  bool linking(uint32_t nowMs) const {
+    return open_ && static_cast<int32_t>(nowMs - openedAtMs_) < static_cast<int32_t>(kLinkingMs);
+  }
   // Called when the link opens (with the host's relay id, "" from an older
   // host) and when it closes: the device goes quiet on its radio while
   // wired and comes back on it once unplugged.
@@ -52,7 +56,7 @@ class UsbLink {
   String statusJson() const;
 
  private:
-  void handleFrame(uint8_t type, const uint8_t* body, size_t len, int64_t rxMonoUs);
+  void handleFrame(uint8_t type, const uint8_t* body, size_t len, uint32_t nowMs, int64_t rxMonoUs);
   void handleLink(const String& json, uint32_t nowMs);
   void openLink(bool pauseCharge, uint32_t nowMs);
   void closeLink(const char* reason);
