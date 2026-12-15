@@ -38,7 +38,7 @@ constexpr char kWifiPassword[] = "uoacnlab2023";
 // (`./scripts/start_local.sh --build`, target_mode=local, ws:// no TLS) for
 // a baseline, or the production endpoint (wss://, exercises the TLS
 // handshake this spike primarily cares about). Matches
-// New-Horizons-Gateway/newhorizons_gateway/config_store.py's target_mode
+// New-Horizons-Studio/newhorizons_gateway/config_store.py's target_mode
 // URL shapes.
 constexpr bool kUseTls = true;
 constexpr char kWsHost[] = "isensing-s1.u-aizu.ac.jp";
@@ -76,7 +76,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
     case WStype_CONNECTED:
       Serial.println("[ws] connected");
       logHeap("ws_connected");
-      // Mirrors New-Horizons-Gateway/newhorizons_gateway/upstream_wss.py's
+      // Mirrors New-Horizons-Studio/newhorizons_gateway/upstream_wss.py's
       // hello handshake shape closely enough to exercise a realistic
       // send-path allocation, without needing a full HubUplinkClient.
       webSocket.sendTXT(

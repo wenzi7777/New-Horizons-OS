@@ -17,7 +17,7 @@
 // pauses the Hub's sensor relay for all devices.
 //
 // The same exchange also runs over UDP between a WiFi-mode device and its
-// Gateway (New-Horizons-Gateway's time_service.py); the bytes are identical,
+// Gateway (New-Horizons-Studio's time_service.py); the bytes are identical,
 // only the transport differs.
 //
 // Compatibility, by construction:

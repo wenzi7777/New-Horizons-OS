@@ -264,7 +264,7 @@ def outputs(spec: dict) -> list[tuple[str, str | None, str, list[tuple[str, str]
             ("firmware/libraries/nhos_core/src/UsbLinkWireConstants.h", usb),
         ]),
         ("desktop", None, "New-Horizons-Desktop", [("backend/newhorizons_backend/wire.py", py)]),
-        ("gateway", None, "New-Horizons-Gateway", [
+        ("gateway", None, "New-Horizons-Studio", [
             ("newhorizons_gateway/wire.py", py),
             ("ts/packages/core/src/wire.ts", ts),
         ]),
