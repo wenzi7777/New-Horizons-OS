@@ -63,6 +63,15 @@ CXX="${CXX:-c++}"
   "$FIRMWARE_DIR/RangeMath.cpp" \
   -o "$BUILD_DIR/test_range_math"
 
+"$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
+  -I"$FIRMWARE_DIR" \
+  "$SCRIPT_DIR/test_auto_range_policy.cpp" \
+  "$FIRMWARE_DIR/AutoRangePolicy.cpp" \
+  "$FIRMWARE_DIR/RangeMath.cpp" \
+  -o "$BUILD_DIR/test_auto_range_policy"
+
+"$BUILD_DIR/test_auto_range_policy"
+
 "$BUILD_DIR/test_range_math"
 
 "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \

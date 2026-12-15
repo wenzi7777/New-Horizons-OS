@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+#include "AutoRangePolicy.h"
 #include "Config.h"
 #include "RangeMath.h"
 
@@ -92,14 +93,33 @@ class RangeCompensator {
   // The scan path. One pass over a frame is bracketed by beginFrame/endFrame.
   // process() returns what goes on the wire (mV or µS); adcMv, when given,
   // receives the ADC reading as read (before leak compensation).
-  void beginFrame() { frameSatMask_ = 0; }
+  void beginFrame(size_t rows, size_t cols);
   float process(size_t row, size_t col, uint8_t colPin, float rawMv, float* adcMv = nullptr);
   void endFrame(uint32_t nowMs);
+
+  // Auto range v2's same-frame re-reads (docs/auto-range-v2-hdr.md), between
+  // the frame's columns and endFrame. The scanner asks for a level, re-reads
+  // the cells hdrWants() in the columns of hdrColumns() through
+  // processReread(), and ends the level; then hdrFinish() puts the DAC back.
+  // hdrBeginLevel moves the DAC (and waits kVrefSettleUs); false = nothing (more) to re-read.
+  bool hdrBeginLevel(uint8_t level);
+  uint32_t hdrColumns() const { return hdrColMask_; }
+  bool hdrWants(size_t row, size_t col) const;
+  float processReread(size_t row, size_t col, uint8_t colPin, float rawMv);
+  void hdrEndLevel();
+  void hdrFinish();
+
+  // Auto range v2's policy (set_range auto_policy); persisted.
+  const AutoPolicyConfig& autoPolicy() const { return policyCfg_; }
+  void setAutoPolicy(const AutoPolicyConfig& config);
+  // The VrefManager the re-reads move (set once in setup).
+  void attachVref(VrefManager* vref) { vref_ = vref; }
 
   // Auto range: call often; moves Vref through `vref` when the mode is Auto.
   void service(uint32_t nowMs, VrefManager& vref);
 
-  // The range TLV for the frame just scanned (0 bytes when not enabled).
+  // The range TLV for the frame just scanned (0 bytes when not enabled), then
+  // the range_cells TLV when a cell of it was re-read or out of range.
   size_t encodeFrameTlv(uint8_t* out, size_t capacity) const;
 
   String statusJson() const;
@@ -109,6 +129,10 @@ class RangeCompensator {
   void dropCalTable();
   void rebuildAdcLin();
   void resetWindow(uint32_t nowMs);
+  bool v2Active() const;
+  void rebuildGears();
+  float toConductance(size_t row, uint8_t colPin, float rawMv, float vrefMv, bool reread);
+  void serviceV2(uint32_t nowMs, VrefManager& vref);
 
   Storage* storage_ = nullptr;
   bool enabled_ = false;
@@ -155,6 +179,44 @@ class RangeCompensator {
   float autoCeilingMv_ = kAutoRangeMaxVrefMv;
   const char* autoCeilingBy_ = "table";  // strap / table / floor: what holds auto range down
   float frameVrefMv_ = 330.0f;
+
+  // Auto range v2 (heap, v2.0.F only: about 7 KB).
+  struct V2State {
+    AutoRangePolicy policy;
+    AutoCell cells[kAutoMaxCells];
+    uint8_t want[kAutoMaxCells];  // 1: re-read at the coming level
+  };
+  V2State* v2_ = nullptr;
+  AutoPolicyConfig policyCfg_;
+  VrefManager* vref_ = nullptr;
+  float v2AppliedMv_ = 0.0f;      // the Vref serviceV2 last set (0: none yet)
+  size_t frameRows_ = 0;
+  size_t frameCols_ = 0;
+  bool frameV2_ = false;          // this frame is read under v2 (gear known)
+  uint32_t hdrColMask_ = 0;       // columns with cells to re-read at the coming level
+  uint8_t hdrLevel_ = 0;          // levels begun this frame
+  uint8_t hdrGear_ = 0;           // the level's gear
+  float hdrVrefMv_ = 0.0f;
+  uint16_t hdrLevelMv_[2] = {0, 0};
+  uint8_t frameLevels_ = 0;       // levels this frame used (range_cells)
+  uint16_t frameLevelMv_[2] = {0, 0};
+  bool frameHasCodes_ = false;
+  uint8_t frameCodes_[(kAutoMaxCells + 3) / 4] = {};
+  uint32_t frameOutMask_ = 0;     // rows with a cell out of range
+  AutoDecision lastDecision_ = AutoDecision::Hold;
+  uint32_t hdrFrames_ = 0;
+  uint32_t hdrCells_ = 0;
+  uint32_t outOfRangeCells_ = 0;
+  uint32_t lastHdrUs_ = 0;
+  uint32_t hdrStartUs_ = 0;
+  // HDR cost split (cumulative since boot; a reader takes deltas): total time,
+  // DAC writes (both the level writes and the restore), the levels run, and
+  // the slowest frame.
+  uint64_t hdrSumUs_ = 0;
+  uint64_t hdrSumDacUs_ = 0;
+  uint32_t hdrSumLevels_ = 0;
+  uint32_t hdrMaxUs_ = 0;
+  uint32_t hdrFrameDacUs_ = 0;
 };
 
 }  // namespace nhos

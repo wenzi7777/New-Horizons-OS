@@ -39,6 +39,10 @@ struct Case {
     bool autoRange = false;
     uint16_t vrefMv = 0;
     uint32_t saturatedRows = 0;
+    bool hdr = false;         // auto range v2 (v2.11)
+    uint8_t decision = 0;     // 0 hold, 1 clip drop, 2 early drop, 3 raise
+    std::vector<uint16_t> levelsMv;  // the range_cells TLV, when codes is not empty
+    std::vector<uint8_t> codes;      // one per cell, row-major
   } range = {};
 };
 
@@ -91,9 +95,14 @@ int main() {
       {"range_conductance", 812, 1792056870000ULL, true, {0.0f, 12.5f, 100.0f},
        {402.0f, 1210.5f, 3105.0f}, {}, {}, false, {},
        {{9, 811, 61000, false, 0.0f, "flow1", "press", ""}},
-       {true, true, true, 412, 0x00000004u}},
+       {true, true, true, 412, 0x00000004u, false, 0, {}, {}}},
       {"range_mv", 813, 1792056870040ULL, true, {402.0f, 1210.5f},
-       {}, {}, {}, false, {}, {}, {true, false, false, 330, 0}},
+       {}, {}, {}, false, {}, {}, {true, false, false, 330, 0, false, 0, {}, {}}},
+      // Auto range v2 with same-frame re-reads (v2.11): 2 x 3 cells, cell 1
+      // re-read at 330 mV, cell 4 at 100 mV, cell 5 out of range (row 1).
+      {"range_hdr", 814, 1792056870080ULL, true, {1.5f, 260.0f, 2.0f, 1.0f, 900.0f, 1300.0f},
+       {1990.0f, 2410.0f, 2010.0f, 1985.0f, 2050.0f, 3105.0f}, {}, {}, false, {}, {},
+       {true, true, true, 2000, 0x00000002u, true, 3, {330, 100}, {0, 1, 0, 0, 2, 3}}},
   };
 
   std::printf("{\n  \"description\": \"NHO/Arduino/1 v5 stream packets from the firmware encoder "
@@ -117,11 +126,28 @@ int main() {
     uint8_t extensions[nhos::kPacketExtensionBudget];
     size_t extensionBytes = 0;
     if (k.range.present) {
+      const uint8_t extra = static_cast<uint8_t>((k.range.hdr ? nhos::kRangeFlagHdr : 0) |
+                                                 (k.range.decision << nhos::kRangeDecisionShift));
       extensionBytes = nhos::encodeRangeTlv(k.range.conductance, k.range.autoRange, k.range.vrefMv,
-                                            k.range.saturatedRows, extensions, sizeof(extensions));
+                                            k.range.saturatedRows, extensions, sizeof(extensions), extra);
       if (extensionBytes == 0) {
         std::fprintf(stderr, "encodeRangeTlv failed for %s\n", k.name);
         return 1;
+      }
+      if (!k.range.codes.empty()) {
+        std::vector<uint8_t> packed((k.range.codes.size() + 3) / 4, 0);
+        for (size_t i = 0; i < k.range.codes.size(); ++i) {
+          packed[i / 4] = static_cast<uint8_t>(packed[i / 4] | (k.range.codes[i] << (2 * (i % 4))));
+        }
+        const size_t cells = nhos::encodeRangeCellsTlv(k.range.levelsMv.data(), k.range.levelsMv.size(),
+                                                       packed.data(), k.range.codes.size(),
+                                                       extensions + extensionBytes,
+                                                       sizeof(extensions) - extensionBytes);
+        if (cells == 0) {
+          std::fprintf(stderr, "encodeRangeCellsTlv failed for %s\n", k.name);
+          return 1;
+        }
+        extensionBytes += cells;
       }
     }
     for (const nhos::AppEventFields& event : k.events) {
@@ -176,11 +202,25 @@ int main() {
     std::printf("],\n");
     if (k.range.present) {
       std::printf("        \"range\": {\"unit\": \"%s\", \"auto\": %s, \"vref_mv\": %u, "
-                  "\"saturated_rows\": %u},\n",
+                  "\"saturated_rows\": %u, \"hdr\": %s, \"decision\": %u},\n",
                   k.range.conductance ? "uS" : "mV", k.range.autoRange ? "true" : "false",
-                  static_cast<unsigned>(k.range.vrefMv), static_cast<unsigned>(k.range.saturatedRows));
+                  static_cast<unsigned>(k.range.vrefMv), static_cast<unsigned>(k.range.saturatedRows),
+                  k.range.hdr ? "true" : "false", static_cast<unsigned>(k.range.decision));
     } else {
       std::printf("        \"range\": null,\n");
+    }
+    if (!k.range.codes.empty()) {
+      std::printf("        \"range_cells\": {\"levels_mv\": [");
+      for (size_t i = 0; i < k.range.levelsMv.size(); ++i) {
+        std::printf("%s%u", i ? ", " : "", static_cast<unsigned>(k.range.levelsMv[i]));
+      }
+      std::printf("], \"codes\": [");
+      for (size_t i = 0; i < k.range.codes.size(); ++i) {
+        std::printf("%s%u", i ? ", " : "", static_cast<unsigned>(k.range.codes[i]));
+      }
+      std::printf("]},\n");
+    } else {
+      std::printf("        \"range_cells\": null,\n");
     }
     if (k.hasBattery) {
       std::printf("        \"battery\": {\"status\": %u, \"fault\": %u, \"vbat_mv\": %u, "

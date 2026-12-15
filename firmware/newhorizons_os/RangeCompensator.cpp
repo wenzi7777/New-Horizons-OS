@@ -55,6 +55,20 @@ static_assert(kCalTableV1Points <= kCalTableMaxPoints, "a v1 table fits the v2 l
 // One staging copy for load and save (about 1.5 KB; kept off the task stacks).
 CalTableBlob gCalBlob;
 constexpr uint32_t kAutoStepMinMs = 400;
+// Auto range v2's policy (set_range auto_policy, v2.11).
+constexpr const char* kPolicyKey = "rng_pol";
+struct PolicyBlob {
+  uint8_t version;
+  uint8_t flags;  // bit 0 legacy, 1 table prediction, 2 hdr
+  uint8_t maxRaiseGears;
+  uint8_t hdrMaxCols;
+  uint16_t targetMv;
+  uint16_t settleTargetMv;
+  uint16_t earlyDropMv;
+  uint16_t reserved;
+  uint32_t holdMs;
+};
+constexpr uint8_t kPolicyVersion = 1;
 static_assert(kRows <= 32, "the saturation mask is one bit per row");
 }  // namespace
 
@@ -159,8 +173,73 @@ void RangeCompensator::begin(Storage& storage) {
     mode_ = RangeMode::Raw;
     saveSettings();
   }
+  PolicyBlob pb = {};
+  if (prefs.getBytesLength(kPolicyKey) == sizeof(pb) && prefs.getBytes(kPolicyKey, &pb, sizeof(pb)) == sizeof(pb) &&
+      pb.version == kPolicyVersion) {
+    policyCfg_.legacy = (pb.flags & 0x01) != 0;
+    policyCfg_.tablePredict = (pb.flags & 0x02) != 0;
+    policyCfg_.hdr = (pb.flags & 0x04) != 0;
+    policyCfg_.maxRaiseGears = pb.maxRaiseGears;
+    policyCfg_.hdrMaxCols = pb.hdrMaxCols;
+    policyCfg_.targetMv = pb.targetMv;
+    policyCfg_.settleTargetMv = pb.settleTargetMv;
+    policyCfg_.earlyDropMv = pb.earlyDropMv;
+    policyCfg_.holdMs = pb.holdMs;
+    policyCfg_.sanitize();
+  }
+  v2_ = new (std::nothrow) V2State();
+  if (v2_ != nullptr) {
+    v2_->policy.configure(policyCfg_);
+  }
+  rebuildGears();
   resetWindow(millis());
 #endif
+}
+
+void RangeCompensator::setAutoPolicy(const AutoPolicyConfig& config) {
+  policyCfg_ = config;
+  policyCfg_.sanitize();
+  if (v2_ != nullptr) {
+    v2_->policy.configure(policyCfg_);
+    v2_->policy.setGear(v2_->policy.gearAtOrBelow(vrefMv_), millis());
+  }
+  if (storage_ != nullptr) {
+    PolicyBlob pb = {};
+    pb.version = kPolicyVersion;
+    pb.flags = static_cast<uint8_t>((policyCfg_.legacy ? 0x01 : 0) | (policyCfg_.tablePredict ? 0x02 : 0) |
+                                    (policyCfg_.hdr ? 0x04 : 0));
+    pb.maxRaiseGears = policyCfg_.maxRaiseGears;
+    pb.hdrMaxCols = policyCfg_.hdrMaxCols;
+    pb.targetMv = static_cast<uint16_t>(policyCfg_.targetMv + 0.5f);
+    pb.settleTargetMv = static_cast<uint16_t>(policyCfg_.settleTargetMv + 0.5f);
+    pb.earlyDropMv = static_cast<uint16_t>(policyCfg_.earlyDropMv + 0.5f);
+    pb.holdMs = policyCfg_.holdMs;
+    storage_->prefs().putBytes(kPolicyKey, &pb, sizeof(pb));
+  }
+  lastSatMs_ = millis();
+  resetWindow(lastSatMs_);
+}
+
+// The gears are the table's Vref points (raw readings: the policy compares
+// ADC millivolts with the rail).
+void RangeCompensator::rebuildGears() {
+  if (v2_ == nullptr) {
+    return;
+  }
+  GearTable t;
+  t.pointsMv = calPointsMv_;
+  t.points = calPoints_;
+  t.off = calOff_;
+  t.on = calOn_;
+  t.rowMask = calRowMask_;
+  t.rows = kRows;
+  v2_->policy.setTable(t);
+  v2_->policy.setCeilingMv(autoCeilingMv_);
+}
+
+bool RangeCompensator::v2Active() const {
+  return enabled_ && v2_ != nullptr && mode_ == RangeMode::Auto && !policyCfg_.legacy && calibrated() &&
+         v2_->policy.ready();
 }
 
 void RangeCompensator::saveSettings() {
@@ -185,6 +264,9 @@ bool RangeCompensator::setMode(RangeMode mode) {
   mode_ = mode;
   lastSatMs_ = millis();
   resetWindow(lastSatMs_);
+  if (v2_ != nullptr) {
+    v2_->policy.setGear(v2_->policy.gearAtOrBelow(vrefMv_), lastSatMs_);
+  }
   saveSettings();
   return true;
 }
@@ -281,6 +363,7 @@ void RangeCompensator::dropCalTable() {
   calRowMask_ = 0;
   adcLinMask_ = 0;
   memset(calOnExtrap_, 0, sizeof(calOnExtrap_));
+  rebuildGears();
   if (storage_ != nullptr && storage_->prefs().isKey(kCalTableKey)) {
     storage_->prefs().remove(kCalTableKey);
   }
@@ -324,6 +407,7 @@ void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
   memcpy(calOn_, blob.on, sizeof(calOn_));
   memcpy(calOnExtrap_, blob.onExtrap, sizeof(calOnExtrap_));
   rebuildAdcLin();
+  rebuildGears();
   if (storage_ != nullptr && calRowMask_ != 0) {
     storage_->prefs().putBytes(kCalTableKey, &blob, sizeof(blob));
   }
@@ -352,8 +436,69 @@ size_t RangeCompensator::rfbKnownRows() const {
   return n;
 }
 
+void RangeCompensator::beginFrame(size_t rows, size_t cols) {
+  frameSatMask_ = 0;
+  frameRows_ = rows;
+  frameCols_ = cols;
+  hdrColMask_ = 0;
+  hdrLevel_ = 0;
+  frameLevels_ = 0;
+  frameHasCodes_ = false;
+  frameOutMask_ = 0;
+  // v2 reads a frame only on one of its gears: right after someone else moved
+  // Vref the frame is read as is, and service() puts Vref back on a gear.
+  frameV2_ = v2Active() && !bypass_ && rows * cols <= kAutoMaxCells && cols <= 32 &&
+             v2_->policy.onGear(vrefMv_, v2_->policy.gear());
+  if (frameV2_) {
+    memset(v2_->want, 0, sizeof(v2_->want));
+  }
+}
+
+float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, float vrefMv, bool reread) {
+  const bool hasTable = (calRowMask_ & (1UL << row)) != 0;
+  const float rfb = rfb_[row];
+  // Conductance reads Vout, B and C through the row's ADC linearisation (all
+  // three or none); raw mV output stays the ADC's own reading.
+  const bool lin = mode_ != RangeMode::Raw && hasTable && adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0;
+  const float* off = lin ? calOffLin_[row] : calOff_[row];
+  const float* on = lin ? calOnLin_[row] : calOn_[row];
+  const float readMv = rawMv;
+  if (lin) {
+    rawMv = adcLinearMv(rawMv, adcLin_[row]);
+  }
+  if (colPin == kLeakColumnPin) {
+    // This row, with column 13 itself driven: what its idle self leaks later
+    // (kept as read at the frame's Vref; linearised when it is used). A
+    // re-read at another Vref does not replace it.
+    if (!reread) {
+      leakV13_[row] = readMv;
+      leakValid_[row] = true;
+    }
+  } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
+    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
+    float leak = hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_)
+                          : leakMv(v13, vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
+    if (reread && hasTable) {
+      // The same leak conductance, at the re-read's Vref: scale by C - B.
+      float b0 = 0.0f, c0 = 0.0f, b1 = 0.0f, c1 = 0.0f;
+      if (calTableAt(vrefMv_, calPointsMv_, off, on, calPoints_, b0, c0) &&
+          calTableAt(vrefMv, calPointsMv_, off, on, calPoints_, b1, c1) && c0 - b0 > 0.0f) {
+        leak *= (c1 - b1) / (c0 - b0);
+      }
+    }
+    rawMv -= leak;
+  }
+  if (mode_ != RangeMode::Raw) {
+    // A row without a calibration table has no conductance to report: 0.
+    if (!hasTable) {
+      return 0.0f;
+    }
+    return conductanceFromTableUs(rawMv, vrefMv, calPointsMv_, off, on, calPoints_);
+  }
+  return rawMv;
+}
+
 float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float rawMv, float* adcMv) {
-  (void)col;
   if (adcMv != nullptr) {
     *adcMv = rawMv;
   }
@@ -371,37 +516,146 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
       framePeakMv_ = rawMv;
     }
   }
-  const bool hasTable = (calRowMask_ & (1UL << row)) != 0;
-  // Conductance reads Vout, B and C through the row's ADC linearisation (all
-  // three or none); raw mV output stays the ADC's own reading.
-  const bool lin = mode_ != RangeMode::Raw && hasTable && adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0;
-  const float* off = lin ? calOffLin_[row] : calOff_[row];
-  const float* on = lin ? calOnLin_[row] : calOn_[row];
-  const float readMv = rawMv;
-  if (lin) {
-    rawMv = adcLinearMv(rawMv, adcLin_[row]);
-  }
-  if (colPin == kLeakColumnPin) {
-    // This row, with column 13 itself driven: what its idle self leaks later
-    // (kept as read; linearised when it is used).
-    leakV13_[row] = readMv;
-    leakValid_[row] = true;
-  } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
-    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
-    rawMv -= hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_)
-                      : leakMv(v13, vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
-  }
-  if (mode_ != RangeMode::Raw) {
-    // A row without a calibration table has no conductance to report: 0.
-    if (!hasTable) {
-      return 0.0f;
+  const float value = toConductance(row, colPin, rawMv, vrefMv_, false);
+  if (frameV2_ && row < frameRows_ && col < frameCols_) {
+    const size_t i = row * frameCols_ + col;
+    const bool counts = v2_->policy.rowInTable(row) && rfb > 0.0f;
+    AutoCell& cell = v2_->cells[i];
+    cell.gUs = value;
+    cell.rawMv = counts ? rawMv : 0.0f;
+    cell.code = kCellMain;
+    cell.gear = static_cast<uint8_t>(v2_->policy.gear());
+    if (counts && v2_->policy.wantsReread(rawMv)) {
+      v2_->want[i] = 1;
+      hdrColMask_ |= (1UL << col);
     }
-    return conductanceFromTableUs(rawMv, vrefMv_, calPointsMv_, off, on, calPoints_);
   }
-  return rawMv;
+  return value;
+}
+
+bool RangeCompensator::hdrBeginLevel(uint8_t level) {
+  if (!frameV2_ || hdrColMask_ == 0 || vref_ == nullptr || level < 1 || level > 2 || level != hdrLevel_ + 1) {
+    return false;
+  }
+  AutoRangePolicy& p = v2_->policy;
+  const size_t below = level == 1 ? p.gear() : hdrGear_;
+  if (below == 0) {
+    return false;
+  }
+  if (level == 1) {
+    // The column budget: the first columns only; the rest stay as read (a
+    // clipped one is lost and drops the frame's gear, AutoRangePolicy).
+    uint32_t keep = 0;
+    uint8_t n = 0;
+    for (size_t c = 0; c < frameCols_; ++c) {
+      if ((hdrColMask_ & (1UL << c)) != 0 && n < policyCfg_.hdrMaxCols) {
+        keep |= (1UL << c);
+        ++n;
+      }
+    }
+    if (keep != hdrColMask_) {
+      for (size_t i = 0; i < frameRows_ * frameCols_; ++i) {
+        if ((keep & (1UL << (i % frameCols_))) == 0) {
+          v2_->want[i] = 0;
+        }
+      }
+      hdrColMask_ = keep;
+    }
+    hdrStartUs_ = micros();
+    hdrFrameDacUs_ = 0;
+  }
+  const size_t gear = level == 1 ? p.rereadGear(v2_->cells, v2_->want, frameRows_, frameCols_, below) : 0;
+  if (gear >= below) {
+    return false;
+  }
+  const float mv = p.gearMv(gear);
+  const uint32_t dacStartUs = micros();
+  const bool written = vref_->writeTransientMv(static_cast<uint16_t>(mv + 0.5f));
+  hdrFrameDacUs_ += micros() - dacStartUs;
+  if (!written) {
+    return false;
+  }
+  hdrLevel_ = level;
+  hdrGear_ = static_cast<uint8_t>(gear);
+  hdrVrefMv_ = mv;
+  frameLevels_ = level;
+  frameLevelMv_[level - 1] = static_cast<uint16_t>(mv + 0.5f);
+  delayMicroseconds(kVrefSettleUs);
+  return true;
+}
+
+bool RangeCompensator::hdrWants(size_t row, size_t col) const {
+  return frameV2_ && hdrLevel_ > 0 && row < frameRows_ && col < frameCols_ && v2_->want[row * frameCols_ + col];
+}
+
+float RangeCompensator::processReread(size_t row, size_t col, uint8_t colPin, float rawMv) {
+  const float value = toConductance(row, colPin, rawMv, hdrVrefMv_, true);
+  const size_t i = row * frameCols_ + col;
+  AutoCell& cell = v2_->cells[i];
+  cell.gUs = value;
+  cell.rawMv = rawMv;
+  cell.code = hdrLevel_;
+  cell.gear = hdrGear_;
+  v2_->want[i] = isSaturatedMv(rawMv) ? 1 : 0;  // the next level, if any
+  ++hdrCells_;
+  return value;
+}
+
+void RangeCompensator::hdrEndLevel() {
+  uint32_t mask = 0;
+  for (size_t i = 0; i < frameRows_ * frameCols_; ++i) {
+    if (v2_->want[i]) {
+      mask |= (1UL << (i % frameCols_));
+    }
+  }
+  hdrColMask_ = mask;
+}
+
+void RangeCompensator::hdrFinish() {
+  if (hdrLevel_ == 0) {
+    return;
+  }
+  if (vref_ != nullptr) {
+    const uint32_t dacStartUs = micros();
+    vref_->restoreDac();
+    hdrFrameDacUs_ += micros() - dacStartUs;
+  }
+  // The next frame waits the filter out (waitVrefSettled).
+  vrefMoving_ = true;
+  vrefChangedUs_ = micros();
+  lastHdrUs_ = micros() - hdrStartUs_;
+  ++hdrFrames_;
+  hdrSumUs_ += lastHdrUs_;
+  hdrSumDacUs_ += hdrFrameDacUs_;
+  hdrSumLevels_ += hdrLevel_;
+  if (lastHdrUs_ > hdrMaxUs_) {
+    hdrMaxUs_ = lastHdrUs_;
+  }
+  hdrColMask_ = 0;
 }
 
 void RangeCompensator::endFrame(uint32_t nowMs) {
+  if (frameV2_) {
+    // A cell clipped where it was read last is out of range: its value is a lower bound.
+    const size_t n = frameRows_ * frameCols_;
+    memset(frameCodes_, 0, sizeof(frameCodes_));
+    for (size_t i = 0; i < n; ++i) {
+      AutoCell& cell = v2_->cells[i];
+      if (isSaturatedMv(cell.rawMv)) {
+        cell.code = kCellOutOfRange;
+        frameOutMask_ |= (1UL << (i / frameCols_));
+        ++outOfRangeCells_;
+      }
+      if (cell.code != kCellMain) {
+        frameHasCodes_ = true;
+        frameCodes_[i / 4] |= static_cast<uint8_t>(cell.code << (2 * (i % 4)));
+      }
+    }
+    lastDecision_ = v2_->policy.endFrame(v2_->cells, frameRows_, frameCols_, nowMs);
+    frameSatMask_ = frameOutMask_;
+  } else {
+    lastDecision_ = AutoDecision::Hold;
+  }
   lastSatMask_ = frameSatMask_;
   haveFrame_ = true;
   lastFrameMs_ = nowMs;
@@ -432,6 +686,13 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
                        : ((tableTopMv > 0.0f ? tableTopMv : kAutoRangeMaxVrefMv) < strapMv ? "table" : "strap");
   if (mode_ != RangeMode::Auto || !calibrated()) {
     settling_ = false;
+    return;
+  }
+  if (v2_ != nullptr) {
+    v2_->policy.setCeilingMv(autoCeilingMv_);
+  }
+  if (v2Active()) {
+    serviceV2(nowMs, vref);
     return;
   }
   // No frame for a while (scan stopped or stalled): the saturation mask and the
@@ -479,13 +740,51 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   }
 }
 
+// Auto range v2: puts Vref on the policy's gear. The policy itself moved at
+// endFrame; a Vref someone else set (set_vref, a lower ceiling) becomes the
+// gear at or below it.
+void RangeCompensator::serviceV2(uint32_t nowMs, VrefManager& vref) {
+  AutoRangePolicy& p = v2_->policy;
+  if (vref.vrefMv() + kGearToleranceMv < v2AppliedMv_ || vref.vrefMv() > v2AppliedMv_ + kGearToleranceMv) {
+    if (v2AppliedMv_ > 0.0f) {
+      p.setGear(p.gearAtOrBelow(vrefMv_), nowMs);
+    }
+  }
+  const float target = p.gearMv(p.gear());
+  if (p.onGear(vrefMv_, p.gear())) {
+    v2AppliedMv_ = vrefMv_;
+    return;
+  }
+  const char* failure = "";
+  if (vref.setVrefMv(static_cast<uint32_t>(target + 0.5f), failure)) {
+    setVrefMv(static_cast<float>(vref.vrefMv()));
+    v2AppliedMv_ = vrefMv_;
+    resetWindow(nowMs);
+    lastAutoStepMs_ = nowMs;
+    ++autoSteps_;
+  } else {
+    // Out of reach (a ceiling below the gear): the highest gear that is not.
+    p.setGear(p.gearAtOrBelow(static_cast<float>(vref.ceilingMv())), nowMs);
+  }
+}
+
 size_t RangeCompensator::encodeFrameTlv(uint8_t* out, size_t capacity) const {
   if (!enabled_) {
     return 0;
   }
   const float mv = frameVrefMv_ < 0.0f ? 0.0f : (frameVrefMv_ > 65535.0f ? 65535.0f : frameVrefMv_);
-  return encodeRangeTlv(conductance(), autoRange(), static_cast<uint16_t>(mv + 0.5f), lastSatMask_, out,
-                        capacity);
+  uint8_t extra = 0;
+  if (frameV2_) {
+    extra = static_cast<uint8_t>((policyCfg_.hdr ? kRangeFlagHdr : 0) |
+                                 ((static_cast<uint8_t>(lastDecision_) << kRangeDecisionShift) & kRangeDecisionMask));
+  }
+  size_t len = encodeRangeTlv(conductance(), autoRange(), static_cast<uint16_t>(mv + 0.5f), lastSatMask_, out,
+                              capacity, extra);
+  if (len > 0 && frameV2_ && frameHasCodes_) {
+    len += encodeRangeCellsTlv(frameLevelMv_, frameLevels_, frameCodes_, frameRows_ * frameCols_, out + len,
+                               capacity - len);
+  }
+  return len;
 }
 
 String RangeCompensator::statusJson() const {
@@ -545,6 +844,44 @@ String RangeCompensator::statusJson() const {
   jsonUnsignedField(out, "saturated_frames", satFrames_, first);
   jsonUnsignedField(out, "window_peak_mv", static_cast<uint32_t>(peakWindow_.peakMv() + 0.5f), first);
   jsonUnsignedField(out, "auto_steps", autoSteps_, first);
+  // Auto range v2 (set_range auto_policy): the settings, then what it did.
+  String pol = "{";
+  bool pf = true;
+  jsonStringField(pol, "rule", policyCfg_.legacy ? "legacy" : "v2", pf);
+  jsonStringField(pol, "predict", policyCfg_.tablePredict ? "table" : "proportional", pf);
+  jsonUnsignedField(pol, "target_mv", static_cast<uint32_t>(policyCfg_.targetMv + 0.5f), pf);
+  jsonUnsignedField(pol, "settle_target_mv", static_cast<uint32_t>(policyCfg_.settleTargetMv + 0.5f), pf);
+  jsonUnsignedField(pol, "early_drop_mv", static_cast<uint32_t>(policyCfg_.earlyDropMv + 0.5f), pf);
+  jsonUnsignedField(pol, "hold_ms", policyCfg_.holdMs, pf);
+  jsonUnsignedField(pol, "max_raise_gears", policyCfg_.maxRaiseGears, pf);
+  jsonBoolField(pol, "hdr", policyCfg_.hdr, pf);
+  jsonUnsignedField(pol, "hdr_max_cols", policyCfg_.hdrMaxCols, pf);
+  pol += "}";
+  jsonRawField(out, "auto_policy", pol, first);
+  if (v2_ != nullptr) {
+    const AutoRangePolicy& p = v2_->policy;
+    String gears = "[";
+    for (size_t g = 0; g < p.usableGears(); ++g) {
+      if (g) {
+        gears += ",";
+      }
+      gears += String(static_cast<unsigned long>(p.gearMv(g) + 0.5f));
+    }
+    gears += "]";
+    jsonRawField(out, "auto_gears_mv", gears, first);
+    jsonBoolField(out, "auto_v2_active", v2Active(), first);
+    jsonUnsignedField(out, "auto_clip_drops", p.decisions(AutoDecision::ClipDrop), first);
+    jsonUnsignedField(out, "auto_early_drops", p.decisions(AutoDecision::EarlyDrop), first);
+    jsonUnsignedField(out, "auto_raises", p.decisions(AutoDecision::Raise), first);
+  }
+  jsonUnsignedField(out, "hdr_frames", hdrFrames_, first);
+  jsonUnsignedField(out, "hdr_cells", hdrCells_, first);
+  jsonUnsignedField(out, "hdr_last_us", lastHdrUs_, first);
+  jsonUnsignedField(out, "hdr_sum_ms", static_cast<uint32_t>(hdrSumUs_ / 1000), first);
+  jsonUnsignedField(out, "hdr_sum_dac_ms", static_cast<uint32_t>(hdrSumDacUs_ / 1000), first);
+  jsonUnsignedField(out, "hdr_levels", hdrSumLevels_, first);
+  jsonUnsignedField(out, "hdr_max_us", hdrMaxUs_, first);
+  jsonUnsignedField(out, "out_of_range_cells", outOfRangeCells_, first);
   out += "}";
   return out;
 }

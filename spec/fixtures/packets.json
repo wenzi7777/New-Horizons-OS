@@ -19,6 +19,7 @@
         "mag": null,
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": null
       }
     },
@@ -38,6 +39,7 @@
         "mag": null,
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": null
       }
     },
@@ -57,6 +59,7 @@
         "mag": null,
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": null
       }
     },
@@ -76,6 +79,7 @@
         "mag": [7, 8, -9.5],
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": {"status": 1, "fault": 2, "vbat_mv": 4175, "soc_centi_percent": 7350}
       }
     },
@@ -95,6 +99,7 @@
         "mag": null,
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": null
       }
     },
@@ -114,6 +119,7 @@
         "mag": [-1.5, 2.25, 40],
         "app_events": [],
         "range": null,
+        "range_cells": null,
         "battery": {"status": 0, "fault": 0, "vbat_mv": 3700, "soc_centi_percent": 10000}
       }
     },
@@ -133,6 +139,7 @@
         "mag": null,
         "app_events": [{"seq": 3, "frame_seq": 2689, "ms": 54802, "app": "flow1", "event": "slouch", "detail": "rise", "value": null}, {"seq": 4, "frame_seq": 2689, "ms": 54803, "app": "balance", "event": "lean", "detail": "0.75", "value": 0.75}],
         "range": null,
+        "range_cells": null,
         "battery": {"status": 0, "fault": 0, "vbat_mv": 3900, "soc_centi_percent": 8000}
       }
     },
@@ -151,7 +158,8 @@
         "imu": null,
         "mag": null,
         "app_events": [{"seq": 9, "frame_seq": 811, "ms": 61000, "app": "flow1", "event": "press", "detail": "", "value": null}],
-        "range": {"unit": "uS", "auto": true, "vref_mv": 412, "saturated_rows": 4},
+        "range": {"unit": "uS", "auto": true, "vref_mv": 412, "saturated_rows": 4, "hdr": false, "decision": 0},
+        "range_cells": null,
         "battery": null
       }
     },
@@ -170,7 +178,28 @@
         "imu": null,
         "mag": null,
         "app_events": [],
-        "range": {"unit": "mV", "auto": false, "vref_mv": 330, "saturated_rows": 0},
+        "range": {"unit": "mV", "auto": false, "vref_mv": 330, "saturated_rows": 0, "hdr": false, "decision": 0},
+        "range_cells": null,
+        "battery": null
+      }
+    },
+    {
+      "name": "range_hdr",
+      "hex": "5aa505383cdc7545ccd02e030000c0c4e93ea101000043000000c03f00008243000000400000803f000061440080a24400c0f84400a016450040fb440020f84400200045001042450208010fd007020000000307024a016400040e",
+      "expect": {
+        "flags": 56,
+        "device_uid": "3CDC7545CCD0",
+        "sequence": 814,
+        "epoch_valid": true,
+        "epoch_ms": 1792056870080,
+        "point_count": 6,
+        "matrix": [1.5, 260, 2, 1, 900, 1300],
+        "raw": [1990, 2410, 2010, 1985, 2050, 3105],
+        "imu": null,
+        "mag": null,
+        "app_events": [],
+        "range": {"unit": "uS", "auto": true, "vref_mv": 2000, "saturated_rows": 2, "hdr": true, "decision": 3},
+        "range_cells": {"levels_mv": [330, 100], "codes": [0, 1, 0, 0, 2, 3]},
         "battery": null
       }
     }

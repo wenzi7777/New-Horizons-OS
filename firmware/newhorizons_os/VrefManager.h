@@ -53,6 +53,12 @@ class VrefManager {
   // shutdown handler (every ESP.restart()) and called before soft-off.
   void restoreSafeState();
 
+  // Auto range's same-frame re-reads (AutoRangePolicy, HDR): the DAC moved to a
+  // lower Vref for a few columns and back, inside one frame. vrefMv() stays the
+  // frame's own Vref throughout; the caller waits kVrefSettleUs after each write.
+  bool writeTransientMv(uint16_t mv);
+  bool restoreDac();
+
   String statusJson() const;
   static String i2cScanJson();
 

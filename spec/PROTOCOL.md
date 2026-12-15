@@ -203,6 +203,7 @@ not know, by its length.
 |---|---|---|
 | `0x01` | `app_event` | firmware v1.16.0 |
 | `0x02` | `range` | firmware v2.2.0 (TIA-CTL v2.0.F) |
+| `0x03` | `range_cells` | firmware v2.11.0 (TIA-CTL v2.0.F) |
 
 **`app_event`** — one app event (`app_events`), little-endian:
 
@@ -231,9 +232,9 @@ packet, before any `app_event`), little-endian, 8 bytes:
 | Field | Size | |
 |---|---|---|
 | unit | u8 | `0` ADC mV, `1` conductance in µS |
-| flags | u8 | bit 0: auto range chose the Vref |
+| flags | u8 | bit 0: auto range chose the Vref; bit 1: auto range v2 re-reads heavy cells in the frame (`hdr`); bits 2–3: auto range v2's move after this frame (`decision`: 0 hold, 1 clip drop, 2 early drop, 3 raise) |
 | vref_mv | u16 | the Vref this frame was scanned at |
-| saturated_rows | u32 | bit n: row n (with a measured Rfb) clipped in this frame |
+| saturated_rows | u32 | bit n: row n (with a measured Rfb) clipped in this frame; under auto range v2, row n has a cell out of range (clipped where it was read last) |
 
 In µS the matrix levels are each cell's conductance,
 `G = (Vout − Vref − offset) / (Vref · Rfb)`, independent of Vref and Rfb; a row
@@ -241,6 +242,23 @@ with no measured Rfb reads 0, and a clipped cell's value is only a lower bound.
 The `raw_adc` block, when present, then holds the ADC reading itself (mV, before
 any compensation or filter) instead of the filtered pre-calibration level.
 A packet without this TLV is in ADC mV (every other board, and older firmware).
+
+**`range_cells`** — auto range v2 (firmware v2.11.0, `set_range` `auto_policy`;
+design `docs/auto-range-v2-hdr.md`), only on a frame where some cell was re-read
+at a lower Vref or is out of range, after `range`:
+
+| Field | Size | |
+|---|---|---|
+| levels | u8 | 1–2: how many lower Vrefs this frame re-read at |
+| vref_mv | u16 × levels | each level's Vref |
+| codes | ⌈cells / 4⌉ bytes | 2 bits per cell, row-major over the packet's cells, 4 a byte from bit 0, the last byte padded with 0 |
+
+Codes: `0` read at the frame's Vref (`range.vref_mv`), `1` / `2` re-read at that
+level's Vref, `3` out of range (clipped where it was read last: its conductance
+is a lower bound). A re-read cell's level and `raw_adc` value are from its
+re-read; its conductance needs no further correction. Every cell is still read
+once per frame at the frame's Vref first, so a frame's timing is unchanged up
+to the re-reads (about 1 ms per level plus the re-read columns).
 
 ## 4. Time
 

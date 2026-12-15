@@ -20,7 +20,8 @@
     "extension_types": {
       "_comment": "TLV types in a packet's extensions block (PROTOCOL.md 3.1). A receiver skips a type it does not know.",
       "app_event": "0x01",
-      "range": "0x02"
+      "range": "0x02",
+      "range_cells": "0x03"
     },
     "app_event": {
       "_comment": "The app_event TLV: seq u32, frame_seq u32, uptime_ms u32, flags u8, [value f32 when flags & value], then app, event, detail as u8 length + bytes, at most these lengths (AppManager's EventRecord).",
@@ -30,11 +31,14 @@
       "max_detail": 47
     },
     "range": {
-      "_comment": "The range TLV (TIA-CTL v2.0.F, every packet): unit u8 (unit_* below), flags u8, vref_mv u16, saturated_rows u32 (bit n = row n, measured rows that clipped in this frame). The frame's own state, so a recording knows each frame's unit and Vref.",
+      "_comment": "The range TLV (TIA-CTL v2.0.F, every packet): unit u8 (unit_* below), flags u8, vref_mv u16, saturated_rows u32 (bit n = row n). flags: auto; hdr (auto range v2 re-reads heavy cells in the frame, v2.11); decision (bits 2-3, auto range v2's move after this frame: 0 hold, 1 clip drop, 2 early drop, 3 raise). saturated_rows: under auto range v2, rows with a cell out of range (clipped where it was read last); otherwise measured rows that clipped. The frame's own state, so a recording knows each frame's unit and Vref.",
       "len": 8,
       "unit_mv": 0,
       "unit_us": 1,
-      "flag_auto": "0x01"
+      "flag_auto": "0x01",
+      "flag_hdr": "0x02",
+      "decision_mask": "0x0C",
+      "decision_shift": 2
     },
     "flags": {
       "imu": "0x01",
@@ -45,6 +49,14 @@
       "extensions": "0x20",
       "hmac": "0x40",
       "heartbeat": "0x80"
+    },
+    "range_cells": {
+      "_comment": "The range_cells TLV (auto range v2, v2.11), only in a frame where a cell was re-read or is out of range: levels u8 (1-2), vref_mv u16 per level, then 2 bits per cell (row-major, rows x cols of the packet, 4 cells a byte from bit 0, the last byte padded with 0): 0 read at the frame's Vref, 1 / 2 re-read at that level's Vref, 3 out of range (clipped where read last: the value is a lower bound).",
+      "max_levels": 2,
+      "code_main": 0,
+      "code_level1": 1,
+      "code_level2": 2,
+      "code_out_of_range": 3
     }
   },
   "time": {

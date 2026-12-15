@@ -434,20 +434,60 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   const bool conductance = range_ != nullptr && range_->conductance();
   if (range_) {
     range_->waitVrefSettled();
-    range_->beginFrame();
+    range_->beginFrame(rowCount_, colCount_);
   }
+  // 1. Read every cell: frame.values holds the compensated reading (before the
+  //    filter), frame.rawValues the ADC reading.
   uint16_t colMajorIdx = 0;
   for (size_t c = 0; c < colCount_; ++c) {
     digitalWrite(cols_[c], LOW);
     delayMicroseconds(settleUs_);
     for (size_t r = 0; r < rowCount_; ++r) {
       float adcMv = 0.0f;
-      float value = readCompensatedMv(r, c, colMajorIdx, &adcMv);
-      value = applyFilter(value, colMajorIdx);
       const uint16_t rowMajorIdx = static_cast<uint16_t>(r * colCount_ + c);
+      frame.values[rowMajorIdx] = readCompensatedMv(r, c, colMajorIdx, &adcMv);
+      frame.rawValues[rowMajorIdx] = adcMv;
+      ++colMajorIdx;
+    }
+    digitalWrite(cols_[c], HIGH);
+  }
+  // 2. Auto range v2: the cells at or past the rail again, in this frame, at
+  //    a lower Vref (RangeCompensator hdrBeginLevel; up to two levels).
+  if (range_) {
+    for (uint8_t level = 1; range_->hdrBeginLevel(level); ++level) {
+      const uint32_t colMask = range_->hdrColumns();
+      for (size_t c = 0; c < colCount_; ++c) {
+        if ((colMask & (1UL << c)) == 0) {
+          continue;
+        }
+        digitalWrite(cols_[c], LOW);
+        delayMicroseconds(settleUs_);
+        for (size_t r = 0; r < rowCount_; ++r) {
+          if (!range_->hdrWants(r, c)) {
+            continue;
+          }
+          const uint16_t rowMajorIdx = static_cast<uint16_t>(r * colCount_ + c);
+          const float adcMv = readCellMv(r, static_cast<uint16_t>(c * rowCount_ + r));
+          frame.values[rowMajorIdx] = range_->processReread(r, c, cols_[c], adcMv);
+          frame.rawValues[rowMajorIdx] = adcMv;
+        }
+        digitalWrite(cols_[c], HIGH);
+      }
+      range_->hdrEndLevel();
+    }
+    range_->hdrFinish();
+  }
+  // 3. Filter, calibration, payload, in the order the cells were read.
+  colMajorIdx = 0;
+  for (size_t c = 0; c < colCount_; ++c) {
+    for (size_t r = 0; r < rowCount_; ++r) {
+      const uint16_t rowMajorIdx = static_cast<uint16_t>(r * colCount_ + c);
+      float value = applyFilter(frame.values[rowMajorIdx], colMajorIdx);
       // In mV: the pre-calibration reading (filtered millivolts), captured
       // before the calibration curve overwrites it, so it can be streamed.
-      frame.rawValues[rowMajorIdx] = conductance ? adcMv : value;
+      if (!conductance) {
+        frame.rawValues[rowMajorIdx] = value;
+      }
       if (calibration_) {
         float calibratedValue = value;
         calibration_->apply(value, colMajorIdx, calibratedValue);
@@ -463,7 +503,6 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
       }
       ++colMajorIdx;
     }
-    digitalWrite(cols_[c], HIGH);
   }
   setAllColsInactive();
   if (range_) {

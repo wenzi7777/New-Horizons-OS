@@ -94,6 +94,10 @@ def packet_header(spec: dict) -> str:
         f"constexpr uint8_t kRangeUnitMv = {p['range']['unit_mv']};",
         f"constexpr uint8_t kRangeUnitUs = {p['range']['unit_us']};",
         f"constexpr uint8_t kRangeFlagAuto = 0x{p['range']['flag_auto']:02X};",
+        f"constexpr uint8_t kRangeFlagHdr = 0x{p['range']['flag_hdr']:02X};",
+        f"constexpr uint8_t kRangeDecisionMask = 0x{p['range']['decision_mask']:02X};",
+        f"constexpr uint8_t kRangeDecisionShift = {p['range']['decision_shift']};",
+        f"constexpr size_t kRangeCellsMaxLevels = {p['range_cells']['max_levels']};",
         "",
         "}  // namespace nhos",
         "",
@@ -204,6 +208,10 @@ def python_module(spec: dict) -> str:
         f"RANGE_UNIT_MV = {p['range']['unit_mv']}",
         f"RANGE_UNIT_US = {p['range']['unit_us']}",
         f"RANGE_FLAG_AUTO = 0x{p['range']['flag_auto']:02X}",
+        f"RANGE_FLAG_HDR = 0x{p['range']['flag_hdr']:02X}",
+        f"RANGE_DECISION_MASK = 0x{p['range']['decision_mask']:02X}",
+        f"RANGE_DECISION_SHIFT = {p['range']['decision_shift']}",
+        f"RANGE_CELLS_MAX_LEVELS = {p['range_cells']['max_levels']}",
     ]
     lines += [
         "",

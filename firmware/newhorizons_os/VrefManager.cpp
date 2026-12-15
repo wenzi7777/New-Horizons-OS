@@ -148,6 +148,18 @@ bool VrefManager::setVrefMv(uint32_t mv, const char*& error, bool strapOnly) {
   return true;
 }
 
+bool VrefManager::writeTransientMv(uint16_t mv) {
+  // Only ever below the frame's Vref, which is within every ceiling already.
+  if (!dacOk_ || mv > vrefMv_ || mv < kVrefMinMv) {
+    return false;
+  }
+  return writeDac(vrefMvToDacCode(mv), false);
+}
+
+bool VrefManager::restoreDac() {
+  return dacOk_ && writeDac(vrefMvToDacCode(vrefMv_), false);
+}
+
 bool VrefManager::setCalibration(bool on, const char*& error) {
   if (!pcaOk_) {
     error = "calibration_switch_unavailable";
@@ -259,6 +271,8 @@ bool VrefManager::setVrefMv(uint32_t, const char*& error, bool) {
   error = "vref_unsupported";
   return false;
 }
+bool VrefManager::writeTransientMv(uint16_t) { return false; }
+bool VrefManager::restoreDac() { return false; }
 bool VrefManager::setCalibration(bool, const char*& error) {
   error = "calibration_switch_unsupported";
   return false;

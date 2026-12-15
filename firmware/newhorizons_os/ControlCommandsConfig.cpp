@@ -1023,6 +1023,44 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
   if (request.indexOf("\"adc_lin\"") >= 0) {
     range_->setAdcLinearization(extractBool(request, "adc_lin", range_->adcLinearization()));
   }
+  // Auto range's policy (docs/auto-range-v2-hdr.md): set_range {"auto_policy":
+  // {"rule":"v2"|"legacy", "predict":"table"|"proportional", "target_mv",
+  // "settle_target_mv", "early_drop_mv" (0 = off), "hold_ms", "max_raise_gears",
+  // "hdr", "hdr_max_cols"}}. Keys left out keep their value; persisted.
+  const int policyAt = request.indexOf("\"auto_policy\"");
+  if (policyAt >= 0) {
+    const int open = request.indexOf('{', policyAt);
+    const int close = open >= 0 ? request.indexOf('}', open) : -1;
+    if (open < 0 || close < 0) {
+      return error(cmd, "auto_policy_invalid");
+    }
+    const String p = request.substring(open, close + 1);
+    AutoPolicyConfig cfg = range_->autoPolicy();
+    const String rule = extractString(p, "rule");
+    if (rule == "legacy") {
+      cfg.legacy = true;
+    } else if (rule == "v2") {
+      cfg.legacy = false;
+    } else if (!rule.isEmpty()) {
+      return error(cmd, "auto_policy_rule_invalid");
+    }
+    const String predict = extractString(p, "predict");
+    if (predict == "table") {
+      cfg.tablePredict = true;
+    } else if (predict == "proportional") {
+      cfg.tablePredict = false;
+    } else if (!predict.isEmpty()) {
+      return error(cmd, "auto_policy_predict_invalid");
+    }
+    cfg.targetMv = extractFloat(p, "target_mv", cfg.targetMv);
+    cfg.settleTargetMv = extractFloat(p, "settle_target_mv", cfg.settleTargetMv);
+    cfg.earlyDropMv = extractFloat(p, "early_drop_mv", cfg.earlyDropMv);
+    cfg.holdMs = static_cast<uint32_t>(extractInt(p, "hold_ms", static_cast<int>(cfg.holdMs)));
+    cfg.maxRaiseGears = static_cast<uint8_t>(extractInt(p, "max_raise_gears", cfg.maxRaiseGears));
+    cfg.hdr = extractBool(p, "hdr", cfg.hdr);
+    cfg.hdrMaxCols = static_cast<uint8_t>(extractInt(p, "hdr_max_cols", cfg.hdrMaxCols));
+    range_->setAutoPolicy(cfg);
+  }
   const String mode = extractString(request, "mode");
   if (!mode.isEmpty()) {
     RangeMode next;

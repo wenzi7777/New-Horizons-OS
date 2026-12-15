@@ -409,7 +409,7 @@ bool extrapolateCalOn(const float* pointsMv, float* onMv, size_t count, uint16_t
 }
 
 size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_t saturatedRows,
-                      uint8_t* out, size_t capacity) {
+                      uint8_t* out, size_t capacity, uint8_t extraFlags) {
   const size_t total = kPacketExtensionTlvHeaderLen + kRangeTlvLen;
   if (out == nullptr || capacity < total) {
     return 0;
@@ -417,11 +417,35 @@ size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_
   out[0] = kPacketExtRange;
   out[1] = static_cast<uint8_t>(kRangeTlvLen);
   out[2] = conductance ? kRangeUnitUs : kRangeUnitMv;
-  out[3] = autoRange ? kRangeFlagAuto : 0;
+  out[3] = static_cast<uint8_t>((autoRange ? kRangeFlagAuto : 0) |
+                                (extraFlags & static_cast<uint8_t>(kRangeFlagHdr | kRangeDecisionMask)));
   out[4] = static_cast<uint8_t>(vrefMv & 0xFFU);
   out[5] = static_cast<uint8_t>(vrefMv >> 8);
   for (int i = 0; i < 4; ++i) {
     out[6 + i] = static_cast<uint8_t>((saturatedRows >> (8 * i)) & 0xFFU);
+  }
+  return total;
+}
+
+size_t encodeRangeCellsTlv(const uint16_t* levelMv, size_t levels, const uint8_t* codes, size_t cells,
+                           uint8_t* out, size_t capacity) {
+  const size_t codeBytes = (cells + 3) / 4;
+  const size_t len = 1 + 2 * levels + codeBytes;
+  const size_t total = kPacketExtensionTlvHeaderLen + len;
+  if (out == nullptr || codes == nullptr || levels > kRangeCellsMaxLevels || (levels > 0 && levelMv == nullptr) ||
+      len > 255 || capacity < total) {
+    return 0;
+  }
+  out[0] = kPacketExtRangeCells;
+  out[1] = static_cast<uint8_t>(len);
+  out[2] = static_cast<uint8_t>(levels);
+  size_t o = 3;
+  for (size_t i = 0; i < levels; ++i) {
+    out[o++] = static_cast<uint8_t>(levelMv[i] & 0xFFU);
+    out[o++] = static_cast<uint8_t>(levelMv[i] >> 8);
+  }
+  for (size_t i = 0; i < codeBytes; ++i) {
+    out[o++] = codes[i];
   }
   return total;
 }

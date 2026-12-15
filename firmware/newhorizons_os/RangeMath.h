@@ -271,8 +271,15 @@ struct ReadingMean {
 // The range TLV (wire.json packet.range, PROTOCOL.md 3.1): type, length, then
 // unit u8, flags u8, vref_mv u16, saturated_rows u32, little-endian. Returns
 // the bytes written (2 + kRangeTlvLen), or 0 when it does not fit.
+// extraFlags: auto range v2's hdr flag and decision (kRangeFlagHdr, kRangeDecisionMask).
 size_t encodeRangeTlv(bool conductance, bool autoRange, uint16_t vrefMv, uint32_t saturatedRows,
-                      uint8_t* out, size_t capacity);
+                      uint8_t* out, size_t capacity, uint8_t extraFlags = 0);
+
+// The range_cells TLV (wire.json packet.range_cells): levels u8, vref_mv u16
+// per level, then `codes` (2 bits a cell, already packed) for `cells` cells.
+// Returns the bytes written, 0 when it does not fit or levels > kRangeCellsMaxLevels.
+size_t encodeRangeCellsTlv(const uint16_t* levelMv, size_t levels, const uint8_t* codes, size_t cells,
+                           uint8_t* out, size_t capacity);
 
 // rfb_measure: the table's top point, as high as the GPIO45 strap ceiling
 // allows (VrefManager::strapCeilingMv), kCalTableMaxTopMv at most. C past the

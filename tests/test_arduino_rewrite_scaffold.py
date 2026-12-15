@@ -444,9 +444,13 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         )
         self.assertIsNotNone(scan_match)
         scan_body = scan_match.group("body")
-        self.assertIn("value = applyFilter(value, colMajorIdx);", scan_body)
+        # The filter runs once all reads (and auto range's re-reads) are in, cell
+        # by cell, before the calibration curve.
+        filter_call = "float value = applyFilter(frame.values[rowMajorIdx], colMajorIdx);"
+        self.assertIn(filter_call, scan_body)
+        self.assertLess(scan_body.index("range_->hdrFinish();"), scan_body.index(filter_call))
         self.assertLess(
-            scan_body.index("value = applyFilter(value, colMajorIdx);"),
+            scan_body.index(filter_call),
             scan_body.index("calibration_->apply(value, colMajorIdx, calibratedValue);"),
         )
 

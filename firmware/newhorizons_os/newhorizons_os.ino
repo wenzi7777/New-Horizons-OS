@@ -1152,6 +1152,7 @@ void setup() {
   vref.begin(storage);
   logBoot(String("boot_stage=vref_ready ") + vref.statusJson());
   range.begin(storage);
+  range.attachVref(&vref);
   range.setVrefMv(static_cast<float>(vref.vrefMv()));
   logBoot(String("boot_stage=range_ready ") + range.statusJson());
 #endif

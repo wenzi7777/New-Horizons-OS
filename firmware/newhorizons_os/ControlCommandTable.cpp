@@ -126,7 +126,7 @@ const CommandSpec* ControlServer::commandTable(size_t& count) {
       {"calibration_switch", &ControlServer::cmdCalibrationSwitch, 0,
        "Switch the calibration network on or off (v2.0.F; opens again on reboot)."},
       {"set_range", &ControlServer::cmdSetRange, 0,
-       "Choose ADC mV, conductance (uS) or auto range (conductance), GPIO45 leak compensation and ADC linearisation (v2.0.F)."},
+       "Choose ADC mV, conductance (uS) or auto range (conductance), auto range's policy (auto_policy), GPIO45 leak compensation and ADC linearisation (v2.0.F)."},
       {"rfb_measure", &ControlServer::cmdRfbMeasure, 0,
        "Calibrate the range modes: each row's Rfb and per-Vref table through the calibration network (v2.0.F)."},
       {"matrix_sample", &ControlServer::cmdMatrixSample, kCmdHeavy,
