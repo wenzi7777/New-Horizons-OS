@@ -29,6 +29,33 @@ in `BoardConfig.h`), not the `TIA-CTL ...` the device now reports: firmware olde
 rename accepts a manifest only when `model` matches its own name exactly. Firmware since the
 rename accepts either name.
 
+## Factory image (`factory`)
+
+Every manifest the build scripts write also carries a `factory` block: the
+whole image esptool would write to a blank board, so NH Studio (Tools →
+Install NHOS) and NH Pocket (Settings → Install NHOS) can flash one over USB
+without arduino-cli. Old firmware reads only `firmware` and ignores it.
+
+```json
+"factory": {
+  "chip": "esp32s3",
+  "flash": { "mode": "dio", "freq": "80m", "size": "8MB" },
+  "parts": [
+    { "offset": 0,     "url": ".../newhorizons-os-v20f-vX.Y.Z.bootloader.bin", "sha256": "...", "size": 19968 },
+    { "offset": 32768, "url": ".../newhorizons-os-v20f-vX.Y.Z.partitions.bin", "sha256": "...", "size": 3072 },
+    { "offset": 57344, "url": ".../newhorizons-os-v20f-vX.Y.Z.boot_app0.bin",  "sha256": "...", "size": 8192 },
+    { "offset": 65536, "url": ".../newhorizons-os-v20f-vX.Y.Z.bin",           "sha256": "...", "size": 1762368 }
+  ]
+}
+```
+
+The parts and offsets come from arduino-cli's own `<build-path>/flash_args`
+(`--flash-args` of `generate_arduino_manifest.py`, which copies the
+bootloader, partition table and `boot_app0` next to the release binary). The
+app part is the same file as `firmware`; the generator refuses a
+`flash_args` whose app differs from it (a stale build path). The images are
+written as built (`--flash-mode keep`, like `arduino-cli upload`).
+
 The New Horizons Hub firmware (formerly `firmware/newhorizons_hub/` in this
 repo) now lives in its own repo, `New-Horizons-Hub`, with its own release
 line (`releases/hub-gcu-v23d-lts-*.json` there) -- not published from here

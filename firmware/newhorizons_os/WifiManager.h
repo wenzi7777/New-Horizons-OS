@@ -75,6 +75,11 @@ class WifiManager {
   bool wired_ = false;
   // While wired: the STA is on for a scan or a test (0 = radio off).
   uint32_t radioOnSinceMs_ = 0;
+  // The AP joined just before the cable went in, so unplugging rejoins it
+  // directly (channel + BSSID) instead of scanning every channel first.
+  // Cleared by set_wifi (another network) and after one use.
+  uint8_t rejoinBssid_[6] = {0};
+  int32_t rejoinChannel_ = 0;
   String lastTestJson_;
   void collectScan();
 };

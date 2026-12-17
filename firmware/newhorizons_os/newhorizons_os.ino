@@ -270,9 +270,38 @@ void syncMagnetometerNow() {
                          services.isOperatorStopped("magnetometer"), &imu);
 }
 
+// Every Wi-Fi socket, closed before the radio goes off (wired, soft-off).
+// WiFi.mode(WIFI_OFF) deinits the driver and destroys its netif; a packet
+// still queued on a socket was later freed through it, and the loop jumped
+// to address 0 in esp_pbuf_free (TIA-CTL 7960, v2.11.0, on plugging in the
+// USB cable while a relay on the LAN was talking to it).
+bool networkSocketsClosed = false;
+
+void closeNetworkSockets() {
+  if (networkSocketsClosed) {
+    return;
+  }
+  control.suspendNetwork();
+  findme.closeUdp();
+  udpTransport.stop();
+  networkSocketsClosed = true;
+}
+
+void reopenNetworkSockets() {
+  if (!networkSocketsClosed) {
+    return;
+  }
+  networkSocketsClosed = false;
+  if (!espNowMode) {
+    udpTransport.reopen();  // FindMe opens its own again in service()
+  }
+  control.resumeNetwork();
+}
+
 void suspendRuntimeServicesForSoftOff() {
   if (!runtimeServicesSuspended) {
     scanner.stop();
+    closeNetworkSockets();
     wifi.suspend();
     imu.setEnabled(false);
     magnetometer.applyState(false, false);
@@ -309,6 +338,9 @@ void applyNormalRuntimeState() {
   powerGovernor.service(scanner.active(), true);
   nhos::watchdogArm();
   wifi.resume();
+  if (!usbLink.open()) {  // wired, they stay closed until the cable is pulled
+    reopenNetworkSockets();
+  }
   // An operator stop (service_stop) outlives soft-off; only a reboot or an
   // explicit start clears it.
   imu.setEnabled(deviceConfig.data().imuEnabled && !services.isOperatorStopped("imu"));
@@ -696,7 +728,14 @@ void taskFindMe() {
 
 void taskControl() { control.service(); }
 void taskUsbLink() { usbLink.service(millis()); }
-void taskControlUdp() { control.serviceUdpCommand(udpTransport.udp()); }
+void taskControlUdp() {
+  // Closed while the radio is off: a reply queued for the socket would open
+  // a new one (NetworkUDP::beginPacket()).
+  if (networkSocketsClosed) {
+    return;
+  }
+  control.serviceUdpCommand(udpTransport.udp());
+}
 
 void taskTimeAndHeartbeat() {
   if (wifi.isConnected()) {
@@ -730,7 +769,7 @@ void updateLedState() {
     leds.setAppOverlay(held, nhos::LedColor{rgb[0], rgb[1], rgb[2]});
   }
   const bool transportAttached =
-      usbLink.open() || (espNowMode ? espNowPairing->hasHub() : findme.hasGateway());
+      usbLink.open() ? usbLink.plugged() : (espNowMode ? espNowPairing->hasHub() : findme.hasGateway());
   // A fresh attachment gets a short grace period for UDP failures: the first
   // frames to a new host can fail while its address resolves (4 frames at
   // 60fps was seen), which is not the stream misbehaving. Overruns are the
@@ -1366,21 +1405,29 @@ void setup() {
   control.setScanGate(&streamingGateOk);
   usbLink.begin(control, deviceClock, power, espNowMode ? "espnow" : "wifi_udp");
   // Wired, the radio is off (PROTOCOL.md 9): tell the relay it was attached
-  // to that the cable's host has it now, then drop Wi-Fi; unplugged, back on
-  // Wi-Fi (FindMe searches again on reconnect). ESP-NOW boots just go quiet
-  // (taskEspNow).
+  // to that the cable's host has it now, close the sockets, then drop Wi-Fi.
+  // Unplugged: back on Wi-Fi, sockets open again, and FindMe searches at once
+  // rather than streaming to the relay it had before the cable (the LED shows
+  // the blue search breathe, not orange send failures, until a relay offers).
+  // ESP-NOW boots just go quiet (taskEspNow).
   usbLink.setHooks(
       [](const String& relayId) {
         if (espNowMode) {
           return;
         }
         findme.announceWired(relayId);
+        closeNetworkSockets();
         wifi.enterWired();
       },
       []() {
-        if (!espNowMode) {
-          wifi.leaveWired();
+        if (espNowMode) {
+          return;
         }
+        wifi.leaveWired();
+        if (!runtimeServicesSuspended) {
+          reopenNetworkSockets();
+        }
+        findme.detach();
       });
   control.setUsbLink(&usbLink);
   procFs.setArbiter(airtime);

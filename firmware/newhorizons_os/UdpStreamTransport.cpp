@@ -4,12 +4,21 @@
 
 namespace nhos {
 
-void UdpStreamTransport::begin() { udp_.begin(kUdpStreamPort); }
+void UdpStreamTransport::begin() {
+  // A failed bind still sends (beginPacket() opens a socket), as before.
+  udp_.begin(kUdpStreamPort);
+  started_ = true;
+}
+
+void UdpStreamTransport::stop() {
+  udp_.stop();
+  started_ = false;
+}
 
 void UdpStreamTransport::attach(FindMeClient& findme) { findme_ = &findme; }
 
 bool UdpStreamTransport::ready() const {
-  return findme_->hasGateway() && !findme_->streamHost().isEmpty();
+  return started_ && findme_->hasGateway() && !findme_->streamHost().isEmpty();
 }
 
 bool UdpStreamTransport::sendFrame(const uint8_t* data, size_t len) {

@@ -27,6 +27,15 @@ class UdpStreamTransport : public StreamTransport {
   // instance — a second begin(kUdpStreamPort) on another WiFiUDP steals
   // RX from serviceUdpCommand while TX still looks healthy.
   void begin();
+  // Close the socket before the radio goes off (FindMeClient::closeUdp());
+  // reopen() binds the same socket again (still the one bind of the port).
+  void stop();
+  void reopen() {
+    if (!started_) {
+      begin();
+    }
+  }
+  bool started() const { return started_; }
 
   void attach(FindMeClient& findme);
 
@@ -41,6 +50,7 @@ class UdpStreamTransport : public StreamTransport {
  private:
   WiFiUDP udp_;
   FindMeClient* findme_ = nullptr;
+  bool started_ = false;
 };
 
 }  // namespace nhos

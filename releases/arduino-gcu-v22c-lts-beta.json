@@ -1,11 +1,45 @@
 {
-  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.0/releases/notes/v2.11.0.md",
-  "firmware": {
-    "sha256": "e0c6158d67f9d15cb5a4d5ab41bbe23e22d7902522f718755f3f4d8a2bfb213d",
-    "size": 1686528,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.0/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.0.bin"
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/notes/v2.11.1.md",
+  "factory": {
+    "chip": "esp32s3",
+    "flash": {
+      "freq": "80m",
+      "mode": "dio",
+      "size": "4MB"
+    },
+    "parts": [
+      {
+        "offset": 0,
+        "sha256": "66cf6c060fc857c8ea6d6812aab8e9b27448431846426218b6fb81526b31e564",
+        "size": 19968,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.1.bootloader.bin"
+      },
+      {
+        "offset": 32768,
+        "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+        "size": 3072,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.1.partitions.bin"
+      },
+      {
+        "offset": 57344,
+        "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+        "size": 8192,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.1.boot_app0.bin"
+      },
+      {
+        "offset": 65536,
+        "sha256": "390a103d165b4597eb7b9156939fa34e4491402e32f1f1e63a744fbbf1b2b63e",
+        "size": 1687680,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.1.bin"
+      }
+    ]
   },
-  "latest": "v2.11.0",
+  "firmware": {
+    "sha256": "390a103d165b4597eb7b9156939fa34e4491402e32f1f1e63a744fbbf1b2b63e",
+    "size": 1687680,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v22c-lts-v2.11.1.bin"
+  },
+  "latest": "v2.11.1",
   "model": "VD-CTL/R v2.2.C GCU LTS",
   "product": "NHOS Arduino",
   "protocol": "NHO/Arduino/1"

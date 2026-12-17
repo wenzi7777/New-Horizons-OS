@@ -65,6 +65,11 @@ class ControlServer {
       DisplayManager& display,
       ExternalLedController& externalLeds);
   void service();
+  // The TCP control listener, closed before the radio goes off and opened
+  // again after (same reason as FindMeClient::closeUdp()). USB and ESP-NOW
+  // commands are not affected.
+  void suspendNetwork();
+  void resumeNetwork();
   void serviceUdpCommand(WiFiUDP& udp);
   // Returns the JSON response so the caller (EspNowPairing) can send it
   // back to the Hub -- see the .cpp for why this differs from
@@ -317,6 +322,7 @@ class ControlServer {
   DisplayManager* display_ = nullptr;
   ExternalLedController* externalLeds_ = nullptr;
   bool started_ = false;
+  bool tcpListening_ = false;
   // Large UDP results waiting to go out, oldest first. Two slots: a user
   // command and a background poll can overlap; a third falls back to the
   // old blocking send rather than holding more heap.

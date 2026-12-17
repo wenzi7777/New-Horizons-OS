@@ -109,6 +109,14 @@ void WifiManager::enterWired() {
     return;
   }
   wired_ = true;
+  rejoinChannel_ = 0;
+  if (staUp()) {
+    const uint8_t* bssid = WiFi.BSSID();
+    if (bssid != nullptr) {
+      memcpy(rejoinBssid_, bssid, sizeof(rejoinBssid_));
+      rejoinChannel_ = WiFi.channel();
+    }
+  }
   stopSetupPortal();
   scanning_ = false;
   WiFi.scanDelete();
@@ -142,7 +150,14 @@ void WifiManager::leaveWired() {
   const String ssid = storage_->getString("wifi_ssid", "");
   const String password = storage_->getString("wifi_pass", "");
   WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid.c_str(), password.c_str());
+  if (rejoinChannel_ > 0) {
+    // Straight back to the AP it left. If that AP is gone, service() retries
+    // with a full scan (connectStored()) kWifiReconnectMs later.
+    WiFi.begin(ssid.c_str(), password.c_str(), rejoinChannel_, rejoinBssid_);
+    rejoinChannel_ = 0;
+  } else {
+    WiFi.begin(ssid.c_str(), password.c_str());
+  }
   lastReconnectMs_ = millis();
 }
 
@@ -178,6 +193,7 @@ bool WifiManager::applyCredentials(const String& ssid, const String& password) {
   }
   storage_->putString("wifi_ssid", ssid);
   storage_->putString("wifi_pass", password);
+  rejoinChannel_ = 0;  // possibly another network now
   if (wired_) {
     // Test the network now (the radio comes on for it), then off again:
     // the device joins it for real once unplugged.

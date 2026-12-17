@@ -48,5 +48,6 @@ python3 "${ROOT}/firmware/scripts/generate_arduino_manifest.py" \
   --model "VD-CTL/R v2.0.F 2026.10" \
   --version "${VERSION}" \
   --base-url "${BASE_URL}" \
-  --changelog-url "${CHANGELOG_URL}"
+  --changelog-url "${CHANGELOG_URL}" \
+  --flash-args "${BUILD_PATH}/flash_args"
 echo "${target}"

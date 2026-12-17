@@ -74,13 +74,29 @@ void ControlServer::begin(
   externalLeds_ = &externalLeds;
   server_.begin();
   server_.setNoDelay(true);
+  tcpListening_ = true;
   started_ = true;
   Serial.print(F("control_server_started port="));
   Serial.println(kControlPort);
 }
 
+void ControlServer::suspendNetwork() {
+  if (tcpListening_) {
+    server_.end();
+    tcpListening_ = false;
+  }
+}
+
+void ControlServer::resumeNetwork() {
+  if (started_ && !tcpListening_) {
+    server_.begin();
+    server_.setNoDelay(true);
+    tcpListening_ = true;
+  }
+}
+
 void ControlServer::service() {
-  if (!started_) {
+  if (!started_ || !tcpListening_) {
     return;
   }
   WiFiClient client = server_.available();

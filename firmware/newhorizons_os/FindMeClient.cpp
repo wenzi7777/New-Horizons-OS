@@ -529,6 +529,19 @@ void FindMeClient::announceWired(const String& relayId) {
   Serial.println(relayId);
 }
 
+void FindMeClient::closeUdp() {
+  if (udpStarted_) {
+    udp_.stop();
+    udpStarted_ = false;
+  }
+}
+
+void FindMeClient::detach() {
+  discoverNow();  // attachedThisBoot_ = false: no stream until a fresh offer
+  ++attachGeneration_;
+  cooldownUntilMs_ = 0;
+}
+
 String FindMeClient::encodeDiscoverJsonNaming(const String& gatewayId, int priority, const char* link) const {
   String out = encodeDiscoverJson(false);
   if (out.isEmpty()) {

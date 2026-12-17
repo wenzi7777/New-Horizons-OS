@@ -31,6 +31,10 @@ class UsbLink {
   void service(uint32_t nowMs);
 
   bool open() const { return open_; }
+  // False from the moment the bus went away until the link closes (the
+  // 300 ms unplug debounce): stream frames fail then, which is the cable
+  // being pulled, not the stream misbehaving.
+  bool plugged() const { return unpluggedSinceMs_ == 0; }
   // The first moments after the link opened (the status LED's "switching to
   // USB" blink).
   // Signed: a caller's nowMs may predate openedAtMs_ (taken earlier in its own
@@ -62,7 +66,8 @@ class UsbLink {
   void closeLink(const char* reason);
   void sendHello();
   // waitMs 0: the whole frame now or nothing. Otherwise waits up to waitMs
-  // for room (a frame torn by the deadline is ended with a delimiter).
+  // for room (a frame torn by the deadline is ended with a delimiter). After
+  // a control frame times out, no write waits until one goes through again.
   bool writeFrame(uint8_t type, const uint8_t* body, size_t len, uint32_t waitMs);
   void serviceUnplug(uint32_t nowMs);
 
@@ -90,6 +95,11 @@ class UsbLink {
   uint32_t streamDrops_ = 0;
   uint32_t junkFrames_ = 0;
   uint32_t tornWrites_ = 0;
+  // Control frames (ack, result, pong, hello) not sent, and how often the
+  // host was found not reading (writeFrame()).
+  uint32_t controlDrops_ = 0;
+  uint32_t txStalls_ = 0;
+  bool txStalled_ = false;
 };
 
 // The stream sink the scanner and heartbeat use: the USB link while a host

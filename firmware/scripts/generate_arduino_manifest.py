@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -66,7 +67,98 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_manifest(*, firmware_path: Path, model: str, version: str, base_url: str, changelog_url: str = "") -> dict[str, Any]:
+# The factory image (NH Studio / NH Pocket flash it onto a blank board over
+# USB): every part esptool would write, from arduino-cli's own flash_args.
+FACTORY_CHIP = "esp32s3"
+APP_OFFSET = 0x10000
+
+
+def _part_role(file_name: str) -> str:
+    if file_name == "boot_app0.bin":
+        return "boot_app0"
+    if file_name.endswith(".bootloader.bin"):
+        return "bootloader"
+    if file_name.endswith(".partitions.bin"):
+        return "partitions"
+    return "app"
+
+
+def read_flash_args(path: Path) -> tuple[dict[str, str], list[tuple[int, Path]]]:
+    """Parses arduino-cli's <build-path>/flash_args: flash params, then `offset file` lines."""
+    path = Path(path)
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not lines:
+        raise ValueError(f"{path} is empty")
+    tokens = lines[0].split()
+    flash: dict[str, str] = {}
+    for key, value in zip(tokens[::2], tokens[1::2]):
+        name = key.lstrip("-").replace("_", "-")
+        if name in ("flash-mode", "flash-freq", "flash-size"):
+            flash[name.split("-", 1)[1]] = value
+    if set(flash) != {"mode", "freq", "size"}:
+        raise ValueError(f"{path}: no flash mode/freq/size on the first line")
+    parts: list[tuple[int, Path]] = []
+    for line in lines[1:]:
+        offset_text, file_name = line.split(None, 1)
+        parts.append((int(offset_text, 0), path.parent / file_name.strip()))
+    if not parts:
+        raise ValueError(f"{path}: no parts")
+    return flash, parts
+
+
+def stage_factory_parts(*, flash_args_path: Path, firmware_path: Path) -> tuple[dict[str, str], list[tuple[int, Path]]]:
+    """Copies the non-app parts next to the released firmware (<firmware stem>.<role>.bin).
+
+    The app part is the released firmware itself; it must be the same bytes
+    the flash_args app is (a stale build path would otherwise mix builds).
+    """
+    firmware_path = Path(firmware_path)
+    flash, parts = read_flash_args(flash_args_path)
+    staged: list[tuple[int, Path]] = []
+    for offset, source in parts:
+        role = _part_role(source.name)
+        if role == "app":
+            if offset != APP_OFFSET:
+                raise ValueError(f"app at 0x{offset:x}, expected 0x{APP_OFFSET:x}")
+            if sha256_file(source) != sha256_file(firmware_path):
+                raise ValueError(f"{source} differs from {firmware_path}: stale build path?")
+            staged.append((offset, firmware_path))
+            continue
+        target = firmware_path.with_name(f"{firmware_path.stem}.{role}.bin")
+        shutil.copyfile(source, target)
+        staged.append((offset, target))
+    if not any(offset == APP_OFFSET for offset, _ in staged):
+        raise ValueError(f"{flash_args_path}: no app part")
+    return flash, staged
+
+
+def build_factory(*, parts: list[tuple[int, Path]], flash: dict[str, str], base_url: str) -> dict[str, Any]:
+    base = str(base_url).rstrip("/")
+    return {
+        "chip": FACTORY_CHIP,
+        "flash": dict(flash),
+        "parts": [
+            {
+                "offset": offset,
+                "url": f"{base}/{Path(path).name}",
+                "sha256": sha256_file(Path(path)),
+                "size": Path(path).stat().st_size,
+            }
+            for offset, path in sorted(parts, key=lambda item: item[0])
+        ],
+    }
+
+
+def build_manifest(
+    *,
+    firmware_path: Path,
+    model: str,
+    version: str,
+    base_url: str,
+    changelog_url: str = "",
+    factory_parts: list[tuple[int, Path]] | None = None,
+    flash: dict[str, str] | None = None,
+) -> dict[str, Any]:
     firmware_path = Path(firmware_path)
     if not firmware_path.is_file():
         raise FileNotFoundError(str(firmware_path))
@@ -84,16 +176,30 @@ def build_manifest(*, firmware_path: Path, model: str, version: str, base_url: s
     }
     if changelog_url:
         manifest["changelog_url"] = str(changelog_url).strip()
+    if factory_parts:
+        manifest["factory"] = build_factory(parts=factory_parts, flash=flash or {}, base_url=base_url)
     return manifest
 
 
-def write_manifest(*, output_path: Path, firmware_path: Path, model: str, version: str, base_url: str, changelog_url: str = "") -> dict[str, Any]:
+def write_manifest(
+    *,
+    output_path: Path,
+    firmware_path: Path,
+    model: str,
+    version: str,
+    base_url: str,
+    changelog_url: str = "",
+    factory_parts: list[tuple[int, Path]] | None = None,
+    flash: dict[str, str] | None = None,
+) -> dict[str, Any]:
     manifest = build_manifest(
         firmware_path=firmware_path,
         model=model,
         version=version,
         base_url=base_url,
         changelog_url=changelog_url,
+        factory_parts=factory_parts,
+        flash=flash,
     )
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,6 +225,8 @@ def publish_track(
     changelog_url: str = "",
     channel: str = "stable",
     stable_aliases: tuple[str, ...] = (),
+    factory_parts: list[tuple[int, Path]] | None = None,
+    flash: dict[str, str] | None = None,
 ) -> list[Path]:
     """Writes one release into a board's manifests, by channel.
 
@@ -164,6 +272,8 @@ def publish_track(
             version=version,
             base_url=base_url,
             changelog_url=changelog_url,
+            factory_parts=factory_parts,
+            flash=flash,
         )
     return targets
 
@@ -182,7 +292,19 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--changelog-url", default="")
+    parser.add_argument(
+        "--flash-args",
+        type=Path,
+        help="arduino-cli's <build-path>/flash_args: adds the factory image (parts copied next to --firmware)",
+    )
     args = parser.parse_args()
+    factory_parts = None
+    flash = None
+    if args.flash_args is not None:
+        try:
+            flash, factory_parts = stage_factory_parts(flash_args_path=args.flash_args, firmware_path=args.firmware)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     if args.track:
         if args.manifest_dir is None:
             parser.error("--track needs --manifest-dir")
@@ -197,6 +319,8 @@ def main() -> None:
                 changelog_url=args.changelog_url,
                 channel=args.channel,
                 stable_aliases=tuple(args.stable_alias),
+                factory_parts=factory_parts,
+                flash=flash,
             )
         except ValueError as exc:
             parser.error(str(exc))
@@ -212,6 +336,8 @@ def main() -> None:
         version=args.version,
         base_url=args.base_url,
         changelog_url=args.changelog_url,
+        factory_parts=factory_parts,
+        flash=flash,
     )
 
 

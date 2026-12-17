@@ -43,6 +43,17 @@ class FindMeClient {
   // (unicast + broadcast) that the device is now with `relayId` at the owner
   // priority over USB, so it yields at once instead of waiting out the lease.
   void announceWired(const String& relayId);
+  // Just before the radio goes off (wired, soft-off): close the discovery
+  // socket while the Wi-Fi netif still exists -- a packet left queued on it
+  // would later be freed through the destroyed netif (esp_pbuf_free panic).
+  // service() opens it again once Wi-Fi is back.
+  void closeUdp();
+  // The cable was unplugged: the relay held before it is not proof of
+  // anything until it offers again (it may be the cable's host, on another
+  // address, or gone). Search now instead of streaming at the old address
+  // while Wi-Fi is still joining -- those sends failed, and every failure
+  // flashed the orange ScanWarning until the lease ran out.
+  void detach();
 
  private:
   struct Offer {
