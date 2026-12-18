@@ -1,5 +1,14 @@
 {
   "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/notes/v2.11.1.md",
+  "firmware": {
+    "sha256": "f5cd292e6cc4447497e3ae88cb01b438313d826806fbd06b2a96c346051f9b34",
+    "size": 1714240,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-v10f-v2.11.1.bin"
+  },
+  "latest": "v2.11.1",
+  "model": "VD-CTL/R v1.0.F 2026.4",
+  "product": "NHOS Arduino",
+  "protocol": "NHO/Arduino/1",
   "factory": {
     "chip": "esp32s3",
     "flash": {
@@ -33,14 +42,5 @@
         "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-v10f-v2.11.1.bin"
       }
     ]
-  },
-  "firmware": {
-    "sha256": "f5cd292e6cc4447497e3ae88cb01b438313d826806fbd06b2a96c346051f9b34",
-    "size": 1714240,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-v10f-v2.11.1.bin"
-  },
-  "latest": "v2.11.1",
-  "model": "VD-CTL/R v1.0.F 2026.4",
-  "product": "NHOS Arduino",
-  "protocol": "NHO/Arduino/1"
+  }
 }

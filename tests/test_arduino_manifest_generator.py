@@ -99,6 +99,43 @@ class ArduinoManifestGeneratorTests(unittest.TestCase):
             self.assertEqual(flash["size"], "8MB")
             self.assertEqual(parts, [(0, tmp / "fw-v1.0.0.bootloader.bin"), (0x10000, firmware)])
 
+    def test_first_url_sha256_and_size_in_the_file_are_the_firmware_ones(self):
+        # Device firmware up to v2.11.x takes the FIRST "url" / "sha256" /
+        # "size" key anywhere in the manifest text (nesting ignored). With
+        # "factory" ahead of "firmware" it downloaded the bootloader and the
+        # update failed with update_end_failed, so "factory" must come last.
+        import re
+
+        module = load_manifest_module()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            firmware = tmp / "fw-v1.0.0.bin"
+            firmware.write_bytes(b"app-image")
+            bootloader = tmp / "fw-v1.0.0.bootloader.bin"
+            bootloader.write_bytes(b"boot")
+            output = tmp / "arduino-x-latest.json"
+            manifest = module.write_manifest(
+                output_path=output,
+                firmware_path=firmware,
+                model="m",
+                version="v1.0.0",
+                base_url="https://x",
+                changelog_url="https://x/notes.md",
+                factory_parts=[(0, bootloader), (0x10000, firmware)],
+                flash={"mode": "dio", "freq": "80m", "size": "8MB"},
+            )
+            raw = output.read_text(encoding="utf-8")
+            self.assertEqual(json.loads(raw), manifest)
+            self.assertEqual(list(json.loads(raw))[-1], "factory")
+
+            def first(key):
+                match = re.search(r'"%s"\s*:\s*("([^"]*)"|\d+)' % key, raw)
+                return match.group(2) if match.group(2) is not None else int(match.group(1))
+
+            self.assertEqual(first("url"), "https://x/fw-v1.0.0.bin")
+            self.assertEqual(first("sha256"), manifest["firmware"]["sha256"])
+            self.assertEqual(first("size"), len(b"app-image"))
+
     def test_v15f_release_track_emits_its_own_artifact_and_manifest(self):
         script = REPO_ROOT / "firmware" / "scripts" / "build_arduino_release_v15f.sh"
         with tempfile.TemporaryDirectory() as tmpdir:

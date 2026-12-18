@@ -203,8 +203,31 @@ def write_manifest(
     )
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    output_path.write_text(manifest_json_text(manifest), encoding="utf-8")
     return manifest
+
+
+def _sorted_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _sorted_value(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_sorted_value(item) for item in value]
+    return value
+
+
+def manifest_json_text(manifest: dict[str, Any]) -> str:
+    """Keys sorted, except "factory", which always comes last.
+
+    Device firmware up to v2.11.x reads the manifest by taking the FIRST
+    "url" / "sha256" / "size" key anywhere in the document (JsonUtils
+    findKeyColon ignores nesting). Sorted plainly, "factory" lands before
+    "firmware" and devices download the factory bootloader instead of the
+    app (update_end_failed). So the firmware block must come first.
+    """
+    ordered = {key: _sorted_value(manifest[key]) for key in sorted(manifest) if key != "factory"}
+    if "factory" in manifest:
+        ordered["factory"] = _sorted_value(manifest["factory"])
+    return json.dumps(ordered, indent=2) + "\n"
 
 
 def _read_latest(path: Path) -> str:

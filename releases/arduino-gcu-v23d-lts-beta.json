@@ -1,5 +1,14 @@
 {
   "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/notes/v2.11.1.md",
+  "firmware": {
+    "sha256": "a6d0e5c1e0c6eaf5b89add3b0c78ab3ee7962d8762d59d9c811c5f2f9623c993",
+    "size": 1699936,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.11.1.bin"
+  },
+  "latest": "v2.11.1",
+  "model": "VD-CTL/R v2.3.D GCU LTS",
+  "product": "NHOS Arduino",
+  "protocol": "NHO/Arduino/1",
   "factory": {
     "chip": "esp32s3",
     "flash": {
@@ -33,14 +42,5 @@
         "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.11.1.bin"
       }
     ]
-  },
-  "firmware": {
-    "sha256": "a6d0e5c1e0c6eaf5b89add3b0c78ab3ee7962d8762d59d9c811c5f2f9623c993",
-    "size": 1699936,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.11.1.bin"
-  },
-  "latest": "v2.11.1",
-  "model": "VD-CTL/R v2.3.D GCU LTS",
-  "product": "NHOS Arduino",
-  "protocol": "NHO/Arduino/1"
+  }
 }
