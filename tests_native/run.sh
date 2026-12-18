@@ -32,6 +32,17 @@ CXX="${CXX:-c++}"
 
 "$BUILD_DIR/test_ota_chunk_codec"
 
+# OtaManifest reads JsonUtils (Arduino String): built against a host shim.
+# JsonUtils compares length() with int and size_t alike, hence -Wno-sign-compare.
+"$CXX" -std=c++17 -Wall -Wextra -Werror -Wno-sign-compare \
+  -I"$SCRIPT_DIR/arduino_shim" -I"$CORE_DIR" \
+  "$SCRIPT_DIR/test_ota_manifest.cpp" \
+  "$CORE_DIR/OtaManifest.cpp" \
+  "$CORE_DIR/JsonUtils.cpp" \
+  -o "$BUILD_DIR/test_ota_manifest"
+
+"$BUILD_DIR/test_ota_manifest"
+
 "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
   -I"$FIRMWARE_DIR" -I"$CORE_DIR" \
   "$SCRIPT_DIR/test_v15f_foundation.cpp" \

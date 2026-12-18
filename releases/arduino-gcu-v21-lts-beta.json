@@ -1,11 +1,11 @@
 {
-  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/notes/v2.11.1.md",
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/notes/v2.11.2.md",
   "firmware": {
-    "sha256": "2c8a134b97d680c0eba2c024edc2d8ff57681025037449b069359c430fe9b1a5",
-    "size": 1687648,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.1.bin"
+    "sha256": "86f336f47d661fa8d84c94a3ba65f1cea1ea3e5471776d802dbc401e418f57d6",
+    "size": 1687840,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.2.bin"
   },
-  "latest": "v2.11.1",
+  "latest": "v2.11.2",
   "model": "VD-CTL/R v2.1 GCU LTS",
   "product": "NHOS Arduino",
   "protocol": "NHO/Arduino/1",
@@ -21,25 +21,25 @@
         "offset": 0,
         "sha256": "66cf6c060fc857c8ea6d6812aab8e9b27448431846426218b6fb81526b31e564",
         "size": 19968,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.1.bootloader.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.2.bootloader.bin"
       },
       {
         "offset": 32768,
         "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
         "size": 3072,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.1.partitions.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.2.partitions.bin"
       },
       {
         "offset": 57344,
         "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
         "size": 8192,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.1.boot_app0.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.2.boot_app0.bin"
       },
       {
         "offset": 65536,
-        "sha256": "2c8a134b97d680c0eba2c024edc2d8ff57681025037449b069359c430fe9b1a5",
-        "size": 1687648,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.1/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.1.bin"
+        "sha256": "86f336f47d661fa8d84c94a3ba65f1cea1ea3e5471776d802dbc401e418f57d6",
+        "size": 1687840,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-gcu-v21-lts-v2.11.2.bin"
       }
     ]
   }

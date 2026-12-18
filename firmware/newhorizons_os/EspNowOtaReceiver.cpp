@@ -9,6 +9,7 @@
 #include "Config.h"
 #include "EspNowFrame.h"
 #include "JsonUtils.h"
+#include "OtaManifest.h"
 #include "VersionCompare.h"
 
 namespace nhos {
@@ -245,10 +246,12 @@ void EspNowOtaReceiver::handleManifestReply(const String& payload) {
     return;
   }
   const String version = jsonExtractString(manifest, "latest", "");
-  const String url = jsonExtractString(manifest, "url", "");
-  const String sha256 = jsonExtractString(manifest, "sha256", "");
+  // The "firmware" object's, not the first in the document: the "factory"
+  // block has its own url / sha256 / size (OtaManifest.h).
+  String url;
+  String sha256;
   long sizeLong = 0;
-  jsonExtractInt(manifest, "size", sizeLong);
+  otaManifestFirmware(manifest, url, sha256, sizeLong);
   if (version.isEmpty() || url.isEmpty() || sha256.length() != 64 || sizeLong <= 0) {
     Serial.println(F("[espnow_ota] manifest_missing_fields"));
     lastError_ = "manifest_missing_fields";

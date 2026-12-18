@@ -10,6 +10,7 @@
 
 #include "Config.h"
 #include "JsonUtils.h"
+#include "OtaManifest.h"
 #include "OtaTls.h"
 #include "VersionCompare.h"
 
@@ -153,9 +154,11 @@ bool OtaManager::parseManifest(const String& payload, UpdateInfo& out) {
   const String protocol = extractString(payload, "protocol");
   const String model = extractString(payload, "model");
   out.version = extractString(payload, "latest");
-  out.url = extractString(payload, "url");
-  out.sha256 = extractString(payload, "sha256");
-  out.size = extractSize(payload, "size");
+  // url / sha256 / size of the "firmware" object, not the first ones in
+  // the document: the "factory" block has its own (OtaManifest.h).
+  long size = 0;
+  otaManifestFirmware(payload, out.url, out.sha256, size);
+  out.size = static_cast<size_t>(size);
   out.changelogUrl = extractString(payload, "changelog_url");
   if (protocol != kProtocolName) {
     out.error = "protocol_mismatch";
