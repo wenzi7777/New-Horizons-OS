@@ -52,6 +52,9 @@ struct GearTable {
   const float (*on)[kCalTableMaxPoints] = nullptr;
   uint32_t rowMask = 0;
   size_t rows = 0;
+  // Adaptive readout: per row and gear, live B minus the table's B (mV), which
+  // predictions add to the table's B. Null (or all 0): the table as measured.
+  const float (*shift)[kCalTableMaxPoints] = nullptr;
 };
 
 // One cell at the end of a frame, after any re-reads.

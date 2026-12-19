@@ -43,6 +43,8 @@ struct Case {
     uint8_t decision = 0;     // 0 hold, 1 clip drop, 2 early drop, 3 raise
     std::vector<uint16_t> levelsMv;  // the range_cells TLV, when codes is not empty
     std::vector<uint8_t> codes;      // one per cell, row-major
+    std::vector<uint8_t> status;     // the cell_status TLV (v2.12), when not empty: one per cell
+    bool frameInvalid = false;
   } range = {};
 };
 
@@ -95,14 +97,18 @@ int main() {
       {"range_conductance", 812, 1792056870000ULL, true, {0.0f, 12.5f, 100.0f},
        {402.0f, 1210.5f, 3105.0f}, {}, {}, false, {},
        {{9, 811, 61000, false, 0.0f, "flow1", "press", ""}},
-       {true, true, true, 412, 0x00000004u, false, 0, {}, {}}},
+       {true, true, true, 412, 0x00000004u, false, 0, {}, {}, {}, false}},
       {"range_mv", 813, 1792056870040ULL, true, {402.0f, 1210.5f},
-       {}, {}, {}, false, {}, {}, {true, false, false, 330, 0, false, 0, {}, {}}},
+       {}, {}, {}, false, {}, {}, {true, false, false, 330, 0, false, 0, {}, {}, {}, false}},
       // Auto range v2 with same-frame re-reads (v2.11): 2 x 3 cells, cell 1
       // re-read at 330 mV, cell 4 at 100 mV, cell 5 out of range (row 1).
       {"range_hdr", 814, 1792056870080ULL, true, {1.5f, 260.0f, 2.0f, 1.0f, 900.0f, 1300.0f},
        {1990.0f, 2410.0f, 2010.0f, 1985.0f, 2050.0f, 3105.0f}, {}, {}, false, {}, {},
-       {true, true, true, 2000, 0x00000002u, true, 3, {330, 100}, {0, 1, 0, 0, 2, 3}}},
+       {true, true, true, 2000, 0x00000002u, true, 3, {330, 100}, {0, 1, 0, 0, 2, 3}, {}, false}},
+      // Adaptive readout (v2.12): a re-read cell, one under, one over, one invalid.
+      {"range_adaptive", 815, 1792056870090ULL, true, {0.0f, 12.5f, 0.25f, 0.0f, 900.0f, 0.0f},
+       {}, {}, {}, false, {}, {},
+       {true, true, true, 1000, 0x00000020u, true, 0, {330}, {0, 1, 0, 0, 0, 3}, {0, 0, 1, 3, 0, 2}, false}},
   };
 
   std::printf("{\n  \"description\": \"NHO/Arduino/1 v5 stream packets from the firmware encoder "
@@ -148,6 +154,20 @@ int main() {
           return 1;
         }
         extensionBytes += cells;
+      }
+      if (!k.range.status.empty()) {
+        std::vector<uint8_t> packed((k.range.status.size() + 3) / 4, 0);
+        for (size_t i = 0; i < k.range.status.size(); ++i) {
+          packed[i / 4] = static_cast<uint8_t>(packed[i / 4] | (k.range.status[i] << (2 * (i % 4))));
+        }
+        const size_t st = nhos::encodeCellStatusTlv(k.range.frameInvalid ? nhos::kCellStatusFlagFrameInvalid : 0,
+                                                    packed.data(), k.range.status.size(),
+                                                    extensions + extensionBytes, sizeof(extensions) - extensionBytes);
+        if (st == 0) {
+          std::fprintf(stderr, "encodeCellStatusTlv failed for %s\n", k.name);
+          return 1;
+        }
+        extensionBytes += st;
       }
     }
     for (const nhos::AppEventFields& event : k.events) {
@@ -221,6 +241,15 @@ int main() {
       std::printf("]},\n");
     } else {
       std::printf("        \"range_cells\": null,\n");
+    }
+    if (!k.range.status.empty()) {
+      std::printf("        \"cell_status\": {\"frame_invalid\": %s, \"codes\": [", k.range.frameInvalid ? "true" : "false");
+      for (size_t i = 0; i < k.range.status.size(); ++i) {
+        std::printf("%s%u", i ? ", " : "", static_cast<unsigned>(k.range.status[i]));
+      }
+      std::printf("]},\n");
+    } else {
+      std::printf("        \"cell_status\": null,\n");
     }
     if (k.hasBattery) {
       std::printf("        \"battery\": {\"status\": %u, \"fault\": %u, \"vbat_mv\": %u, "

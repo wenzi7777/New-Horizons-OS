@@ -701,6 +701,7 @@ void taskRange() {
   strapGuard.service(millis(), scanner, range, vref);
   range.service(millis(), vref);
 }
+void taskRangeTracker() { scanner.serviceTracker(); }
 #endif
 void taskImu() { imu.service(micros()); }
 void taskMagnetometer() { magnetometer.service(micros()); }
@@ -1086,6 +1087,10 @@ void registerRuntimeTasks() {
   scheduler.registerTask("stream_queue", &sendQueuedPacketIfAny, false);
   // MUST follow scan_stream: taskApps reads the frame it just produced.
   scheduler.registerTask("apps", &taskApps, false);
+#if NHOS_BOARD_HAS_DAC_VREF
+  // Adaptive readout's tracker: after the frame went out and the apps saw it.
+  scheduler.registerTask("range_tracker", &taskRangeTracker, false);
+#endif
   if (espNowMode) {
     scheduler.registerTask("espnow", &taskEspNow, false);
     // See sendHeartbeatIfDue(): keeps a non-scanning device known to the Hub.

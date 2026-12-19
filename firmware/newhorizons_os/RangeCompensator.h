@@ -31,6 +31,24 @@ enum class RfbRowStatus : uint8_t {
 };
 const char* rfbRowStatusName(RfbRowStatus status);
 
+// Adaptive readout (v2.12, set_readout; docs/adaptive-readout.md). Off by
+// default: with it off every reading is what v2.11.2 gave. Persisted.
+struct ReadoutConfig {
+  bool adaptive = false;     // the tracker, live B and k, per-cell status
+  bool dither = true;        // the frame's Vref steps through +-8 mV (all gears, HDR levels too)
+  bool localSlope = true;    // a small signal divided by the ADC's local slope k
+  bool fineAdc = true;       // readings keep their fraction of a mV (adc_curve::rawToMvFine)
+  uint32_t maxAgeMs = 3000;  // a row/gear whose fit is older reads invalid
+  uint8_t fpsFloor = 45;     // the tracker may delay a frame only this far, and only when starving
+  float underMv = 1.0f;      // a signal below this reads "under" (0: never)
+  int8_t diagCol = -1;       // >= 0: the tracker also reads this (open) column driven, against idle B
+  bool sanitize();
+};
+
+// The tracker's read of one row: col < 0 with no column driven (B), else with
+// column col driven. ok false: the read failed (ADC2 lost to Wi-Fi).
+using TrackerReadFn = float (*)(void* ctx, size_t row, int col, bool* ok);
+
 class RangeCompensator {
  public:
   // Loads the saved mode, leak switch and measured Rfb table. A mode saved by
@@ -54,16 +72,52 @@ class RangeCompensator {
   // read the idle rows (live B on, a conductance mode, a table).
   bool liveB() const { return liveBOn_; }
   bool setLiveB(bool on);
-  bool wantsLiveB() const { return enabled_ && liveBOn_ && !bypass_ && mode_ != RangeMode::Raw && calibrated(); }
+  bool wantsLiveB() const { return enabled_ && liveBOn_ && !readoutCfg_.adaptive && !bypass_ && mode_ != RangeMode::Raw && calibrated(); }
   // A row's idle reading (ADC mV as read) at vrefMv: the frame's Vref, or a re-read level's.
   void updateLiveB(size_t row, float idleMv, float vrefMv);
   // The shift in use for a row at vrefMv (0 when none yet).
   float liveBShiftMv(size_t row, float vrefMv, bool* known = nullptr) const;
   float hdrVrefMv() const { return hdrVrefMv_; }
 
+  // Adaptive readout (ReadoutConfig). adaptiveActive(): on, in a conductance
+  // mode, with a table and the DAC; what the scanner checks before each frame.
+  const ReadoutConfig& readout() const { return readoutCfg_; }
+  bool setReadout(const ReadoutConfig& config);
+  bool adaptiveActive() const;
+  bool fineAdc() const { return adaptiveActive() && readoutCfg_.fineAdc; }
+  // The tracker (between frames, MatrixScanner::serviceTracker): its cost in
+  // micros (the slot itself and the settle after it), whether a row/gear it
+  // keeps is getting old enough that it must run even at the frame's expense
+  // (within fpsFloor), one slot, and a frame that had no time for one.
+  uint32_t trackerCostUs() const;
+  bool trackerStarving(uint32_t nowMs) const;
+  void trackerSlot(TrackerReadFn read, void* ctx, size_t rows, bool forced);
+  void trackerSkipped() { ++trackerSkips_; }
+  // The frame's duration (MatrixScanner, after each frame), for the floor check.
+  void noteFrameUs(uint32_t us);
+  // matrix_sample: one captured frame between these (the dither and the
+  // frame's actual Vref as in a streamed frame; no auto range).
+  void captureFrameBegin(size_t rows, size_t cols) { beginFrame(rows, cols, true); }
+  void captureFrameEnd();
+  // The status of a cell (row-major) in the frame just read, and of the frame.
+  CellStatus cellStatus(size_t i) const;
+  bool frameInvalid() const { return frameAdaptive_ && frameInvalid_; }
+  bool frameAdaptive() const { return frameAdaptive_; }
+  // A cell whose ADC read failed (ADC2 lost to Wi-Fi): invalid in this frame.
+  void markCellInvalid(size_t row, size_t col) {
+    if (frameAdaptive_) {
+      setCellStatus(row, col, CellStatus::Invalid);
+    }
+  }
+  // set_readout / readout_status detail: per gear and row, live B, k and age.
+  String readoutDetailJson() const;
+
   // vref_sweep / rfb_measure read the unprocessed rows and keep auto range from
   // moving Vref.
-  void setBypass(bool on) { bypass_ = on; }
+  void setBypass(bool on) {
+    bypass_ = on;
+    dacValid_ = false;
+  }
   // rfb_measure / vref_sweep own the front end (the scan paused, the calibration switch moving).
   bool bypassed() const { return bypass_; }
 
@@ -105,7 +159,7 @@ class RangeCompensator {
   // The scan path. One pass over a frame is bracketed by beginFrame/endFrame.
   // process() returns what goes on the wire (mV or µS); adcMv, when given,
   // receives the ADC reading as read (before leak compensation).
-  void beginFrame(size_t rows, size_t cols);
+  void beginFrame(size_t rows, size_t cols, bool capture = false);
   float process(size_t row, size_t col, uint8_t colPin, float rawMv, float* adcMv = nullptr);
   void endFrame(uint32_t nowMs);
 
@@ -145,6 +199,28 @@ class RangeCompensator {
   void rebuildGears();
   float toConductance(size_t row, uint8_t colPin, float rawMv, float vrefMv, bool reread);
   void serviceV2(uint32_t nowMs, VrefManager& vref);
+  // Adaptive readout.
+  struct BPrediction {
+    float bMv = 0.0f;   // B at the actual Vref, in the reading's terms
+    float k = 1.0f;
+    bool haveK = false;
+  };
+  void resetTracker();
+  void saveReadout();
+  bool rowLin(size_t row) const { return adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0; }
+  // The tracker entry for a base Vref: a gear (table point) or the extra
+  // off-grid one; -1 when neither.
+  int entryFor(float baseMv) const;
+  float entryMv(int e) const;
+  float entryTableB(size_t row, int e, bool lin) const;
+  bool predictB(size_t row, float baseMv, float actualMv, BPrediction& out) const;
+  float adaptiveValue(size_t row, uint8_t colPin, float rawMv, float baseMv, float actualMv, bool reread,
+                      CellStatus& status);
+  // The DAC to baseMv's code plus offset codes, unless it is there already.
+  // settleUs: how long the next read must wait (waitVrefSettled).
+  bool writeDither(uint16_t baseMv, int8_t offset, uint32_t settleUs);
+  void prepareNextFrameDac(uint32_t settleUs);
+  void setCellStatus(size_t row, size_t col, CellStatus s);
 
   Storage* storage_ = nullptr;
   bool enabled_ = false;
@@ -231,6 +307,57 @@ class RangeCompensator {
   uint32_t hdrSumLevels_ = 0;
   uint32_t hdrMaxUs_ = 0;
   uint32_t hdrFrameDacUs_ = 0;
+
+  // Adaptive readout.
+  ReadoutConfig readoutCfg_;
+  static constexpr int kTrackerEntries = static_cast<int>(kCalTableMaxPoints) + 1;  // gears + one off-grid
+  struct Tracker {
+    BaselineFit fit[kRows][kCalTableMaxPoints + 1];
+    float shiftRaw[kRows][kCalTableMaxPoints];  // live B - table B per gear (auto range's prediction)
+    uint32_t phase[kCalTableMaxPoints + 1];
+    float customMv;                             // the off-grid entry's Vref (0: none)
+    float diagMv[kRows];                        // diag_col: driven-open minus idle B (EWMA)
+    uint32_t diagN[kRows];
+  };
+  Tracker* tracker_ = nullptr;
+  uint32_t ditherStep_ = 0;
+  // What the DAC holds as the adaptive readout last wrote it.
+  bool dacValid_ = false;
+  uint16_t dacBase_ = 0;
+  int8_t dacOffset_ = 0;
+  float dacActualMv_ = 0.0f;
+  uint32_t dacWritesSeen_ = 0;
+  bool dacSettlePending_ = false;
+  uint32_t dacSettleFromUs_ = 0;
+  uint32_t dacSettleNeedUs_ = 0;
+  // The frame being read.
+  bool frameAdaptive_ = false;
+  bool frameCapture_ = false;
+  bool frameInvalid_ = false;
+  bool frameHasStatus_ = false;
+  uint32_t frameNowMs_ = 0;
+  int8_t frameOffset_ = 0;
+  float frameActualMv_ = 0.0f;
+  float hdrActualMv_ = 0.0f;
+  uint8_t frameStatus_[(kCellStatusMaxCells + 3) / 4] = {};
+  float leakActualMv_[kRows] = {0};
+  float leakBMv_[kRows] = {0};
+  // Tracker counters (since boot) and cost.
+  uint32_t trackerSlots_ = 0;
+  uint32_t trackerForced_ = 0;
+  uint32_t trackerSkips_ = 0;
+  uint32_t trackerFails_ = 0;
+  uint32_t trackerLastUs_ = 0;
+  uint32_t trackerMaxUs_ = 0;
+  uint32_t trackerCostEstUs_ = 4000;
+  uint64_t trackerSumUs_ = 0;
+  uint32_t frameUsLast_ = 0;
+  uint32_t frameUsMax_ = 0;
+  uint32_t floorMisses_ = 0;
+  uint32_t invalidFrames_ = 0;
+  uint32_t invalidCells_ = 0;
+  uint32_t underCells_ = 0;
+  uint32_t overCells_ = 0;
 };
 
 }  // namespace nhos

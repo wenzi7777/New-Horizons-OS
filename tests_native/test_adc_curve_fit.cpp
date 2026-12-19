@@ -98,6 +98,35 @@ int main() {
   expect(rawToMv(Unit::Adc2, 985, 0) == 0, "code 0 -> 0 mV, as IDF");
   expect(rawToMv(Unit::Adc2, 985, 65535) == rawToMv(Unit::Adc2, 985, 4095), "out-of-range raw clamps to 4095");
 
+  // rawToMvFine: the same curve without IDF's integer steps. IDF floors the
+  // first step and each of the four error terms separately, so its curve
+  // carries a code-dependent error of about -1.7..+3.2 mV that jumps by a few
+  // mV between neighbouring codes (the "local INL" of 2026-12-20); the fine
+  // curve stays within that band of it, and every code is a step of 0.4-1.1 mV (smooth).
+  {
+    using nhos::adc_curve::rawToMvFine;
+    bool close = true;
+    bool rising = true;
+    for (int u = 0; u < 2; ++u) {
+      const Unit unit = u == 0 ? Unit::Adc1 : Unit::Adc2;
+      for (uint32_t digi = 900; digi <= 1150; digi += 25) {
+        float previous = -1.0f;
+        for (int raw = 1; raw <= 3600; ++raw) {
+          const float fine = rawToMvFine(unit, digi, raw);
+          if (!overflowsInIdf(unit, digi, raw)) {
+            const float d = fine - static_cast<float>(rawToMv(unit, digi, raw));
+            if (d < -2.0f || d > 3.5f) close = false;
+          }
+          if (previous >= 0.0f && (fine - previous < 0.4f || fine - previous > 1.1f)) rising = false;
+          previous = fine;
+        }
+      }
+    }
+    expect(close, "fine within IDF's rounding band of the whole-mV curve");
+    expect(rising, "fine rises by an even step every code");
+    expect(rawToMvFine(Unit::Adc1, 0, 100) == 0.0f, "fine: no calibration point -> 0");
+  }
+
   if (failures == 0) {
     std::printf("adc curve fit: ok\n");
   }

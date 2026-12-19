@@ -99,6 +99,13 @@ def packet_header(spec: dict) -> str:
         f"constexpr uint8_t kRangeDecisionShift = {p['range']['decision_shift']};",
         f"constexpr size_t kRangeCellsMaxLevels = {p['range_cells']['max_levels']};",
         "",
+        "// The cell_status TLV (spec/PROTOCOL.md 3.1, adaptive readout).",
+        f"constexpr uint8_t kCellStatusFlagFrameInvalid = 0x{p['cell_status']['flag_frame_invalid']:02X};",
+        f"constexpr uint8_t kCellStatusOk = {p['cell_status']['ok']};",
+        f"constexpr uint8_t kCellStatusUnder = {p['cell_status']['under']};",
+        f"constexpr uint8_t kCellStatusOver = {p['cell_status']['over']};",
+        f"constexpr uint8_t kCellStatusInvalid = {p['cell_status']['invalid']};",
+        "",
         "}  // namespace nhos",
         "",
     ]
@@ -212,6 +219,11 @@ def python_module(spec: dict) -> str:
         f"RANGE_DECISION_MASK = 0x{p['range']['decision_mask']:02X}",
         f"RANGE_DECISION_SHIFT = {p['range']['decision_shift']}",
         f"RANGE_CELLS_MAX_LEVELS = {p['range_cells']['max_levels']}",
+        f"CELL_STATUS_FLAG_FRAME_INVALID = 0x{p['cell_status']['flag_frame_invalid']:02X}",
+        f"CELL_STATUS_OK = {p['cell_status']['ok']}",
+        f"CELL_STATUS_UNDER = {p['cell_status']['under']}",
+        f"CELL_STATUS_OVER = {p['cell_status']['over']}",
+        f"CELL_STATUS_INVALID = {p['cell_status']['invalid']}",
     ]
     lines += [
         "",

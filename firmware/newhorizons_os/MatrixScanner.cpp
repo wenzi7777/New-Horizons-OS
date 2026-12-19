@@ -81,14 +81,64 @@ void MatrixScanner::loadAdcCalibration() {
 }
 
 float MatrixScanner::readCompensatedMv(size_t rowIndex, size_t colIndex, uint16_t cellIndex, float* adcMv) {
-  const float raw = readCellMv(rowIndex, cellIndex);
+  bool good = true;
+  const float raw = readCellMv(rowIndex, cellIndex, &good);
   if (adcMv != nullptr) {
     *adcMv = raw;
   }
   if (!range_) {
     return raw;
   }
-  return range_->process(rowIndex, colIndex, cols_[colIndex], raw);
+  const float value = range_->process(rowIndex, colIndex, cols_[colIndex], raw);
+  if (!good) {
+    range_->markCellInvalid(rowIndex, colIndex);
+  }
+  return value;
+}
+
+float MatrixScanner::trackerRead(void* ctx, size_t row, int col, bool* ok) {
+  MatrixScanner* self = static_cast<MatrixScanner*>(ctx);
+  if (col < 0 || static_cast<size_t>(col) >= self->colCount_) {
+    return self->readCellMv(row, kMaxSensors, ok);
+  }
+  // diag_col: that column driven, the way the scan reads it.
+  digitalWrite(self->cols_[col], LOW);
+  delayMicroseconds(self->settleUs_);
+  const float mv = self->readCellMv(row, kMaxSensors, ok);
+  digitalWrite(self->cols_[col], HIGH);
+  return mv;
+}
+
+void MatrixScanner::serviceTracker() {
+  if (!range_ || !running_ || !hasLayout() || !range_->adaptiveActive() || frameSeq_ == 0 ||
+      trackerDoneSeq_ == frameSeq_) {
+    return;
+  }
+  const uint32_t now = micros();
+  const uint32_t cost = range_->trackerCostUs();
+  // Free: done before the next frame is due. Otherwise only when a row/gear is
+  // getting old, and only as far as the fps floor allows.
+  const bool fits = nextScanDueUs_ != 0 && static_cast<int32_t>(nextScanDueUs_ - now) >= static_cast<int32_t>(cost);
+  bool forced = false;
+  if (!fits) {
+    const uint8_t floorFps = range_->readout().fpsFloor;
+    const uint32_t deadline = lastScanStartUs_ + 1000000UL / (floorFps > 0 ? floorFps : 1);
+    // The floor is frame start to frame start: the next one may begin no later
+    // than the last one's start + 1/fps_floor.
+    if (range_->trackerStarving(millis()) && static_cast<int32_t>(deadline - now) >= static_cast<int32_t>(cost)) {
+      forced = true;
+    } else {
+      if (trackerSkipSeq_ != frameSeq_) {
+        trackerSkipSeq_ = frameSeq_;
+        range_->trackerSkipped();
+      }
+      return;
+    }
+  }
+  setAllColsInactive();
+  delayMicroseconds(settleUs_);
+  range_->trackerSlot(&MatrixScanner::trackerRead, this, rowCount_, forced);
+  trackerDoneSeq_ = frameSeq_;
 }
 
 void MatrixScanner::readLiveB(float vrefMv) {
@@ -253,7 +303,10 @@ float MatrixScanner::readCellMv(size_t rowIndex, uint16_t cellIndex, bool* ok) {
     }
     return cellIndex < kMaxSensors ? lastCellMv_[cellIndex] : 0.0f;
   }
-  const float mv = static_cast<float>(adc_curve::rawToMv(static_cast<adc_curve::Unit>(unit), digi, raw));
+  // Adaptive readout keeps the fraction of a mV (fine_adc); otherwise IDF's whole mV.
+  const float mv = (range_ != nullptr && range_->fineAdc())
+                       ? adc_curve::rawToMvFine(static_cast<adc_curve::Unit>(unit), digi, raw)
+                       : static_cast<float>(adc_curve::rawToMv(static_cast<adc_curve::Unit>(unit), digi, raw));
   if (cellIndex < kMaxSensors) {
     lastCellMv_[cellIndex] = mv;
   }
@@ -426,6 +479,10 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   }
 
   const uint32_t scanStartUs = micros();
+  if (range_ && lastScanStartUs_ != 0 && scanStartUs - lastScanStartUs_ < 1000000UL) {
+    range_->noteFrameUs(scanStartUs - lastScanStartUs_);
+  }
+  lastScanStartUs_ = scanStartUs;
   // A due time of 0 means "scan now" (just started or retimed): there is
   // nothing to be late against.
   if (nextScanDueUs_ != 0) {
@@ -487,8 +544,12 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
             continue;
           }
           const uint16_t rowMajorIdx = static_cast<uint16_t>(r * colCount_ + c);
-          const float adcMv = readCellMv(r, static_cast<uint16_t>(c * rowCount_ + r));
+          bool good = true;
+          const float adcMv = readCellMv(r, static_cast<uint16_t>(c * rowCount_ + r), &good);
           frame.values[rowMajorIdx] = range_->processReread(r, c, cols_[c], adcMv);
+          if (!good) {
+            range_->markCellInvalid(r, c);
+          }
           frame.rawValues[rowMajorIdx] = adcMv;
         }
         digitalWrite(cols_[c], HIGH);
@@ -602,6 +663,9 @@ bool MatrixScanner::captureAllBlockMedians(float* outValues, size_t count, uint3
     return false;
   }
   lastCaptureFrames_ = 0;
+  memset(captureStatus_, 0, sizeof(captureStatus_));
+  captureHasStatus_ = range_ != nullptr && range_->adaptiveActive();
+  captureSampleFrames_ = 0;
   for (uint32_t b = 0; b < blocks; ++b) {
     for (size_t i = 0; i < totalPoints; ++i) {
       captureTotalsScratch_[i] = 0;
@@ -723,7 +787,11 @@ bool MatrixScanner::sampleRawFrame(float* outValues, size_t count, bool markSatu
   if (!outValues || count < totalPoints || totalPoints == 0) {
     return false;
   }
-  if (range_) {
+  const bool adaptive = range_ != nullptr && range_->adaptiveActive();
+  if (adaptive) {
+    // As a streamed frame: at its dither offset, computed at its actual Vref.
+    range_->captureFrameBegin(rowCount_, colCount_);
+  } else if (range_) {
     readLiveB(range_->vrefMv());
   }
   size_t index = 0;
@@ -737,6 +805,27 @@ bool MatrixScanner::sampleRawFrame(float* outValues, size_t count, bool markSatu
     digitalWrite(cols_[c], HIGH);
   }
   setAllColsInactive();
+  if (adaptive) {
+    range_->captureFrameEnd();
+    // Worst status per cell over the capture (invalid > over > under > ok).
+    static const uint8_t kRank[4] = {0, 1, 2, 3};
+    for (size_t c = 0; c < colCount_; ++c) {
+      for (size_t r = 0; r < rowCount_; ++r) {
+        const uint8_t st = static_cast<uint8_t>(range_->cellStatus(r * colCount_ + c));
+        uint8_t& worst = captureStatus_[c * rowCount_ + r];
+        if (kRank[st & 3] > kRank[worst & 3]) {
+          worst = st;
+        }
+      }
+    }
+    // The tracker between captured frames: every other frame, or whenever a
+    // fit is getting old.
+    ++captureSampleFrames_;
+    if ((captureSampleFrames_ & 1U) == 0 || range_->trackerStarving(millis())) {
+      delayMicroseconds(settleUs_);
+      range_->trackerSlot(&MatrixScanner::trackerRead, this, rowCount_, true);
+    }
+  }
   return true;
 }
 

@@ -315,4 +315,86 @@ struct LiveBShift {
   float at(float vrefMv, const float* pointsMv, size_t count, bool* known = nullptr) const;
 };
 
+// ---- Adaptive readout (v2.12, set_readout adaptive) -------------------------
+// Design and the measurements behind it: docs/adaptive-readout.md. Three
+// errors limit a high-resistance cell's few-mV signal: B (the idle reading)
+// drifts from the table's (+0.3-1.7 mV, E1 2026-12-20), the reading is
+// quantised (98 % of single reads at fixed Vref on 1-2 integer mV), and the
+// ADC's slope over a few mV is not 1 (local INL, 3-4 mV jumps). So:
+//   - a background tracker reads every row's B in the idle time between frames,
+//     at each gear and a spread of DAC offsets, and fits B = b0 + k x per row
+//     and gear (BaselineFit): b0 is live B, k the ADC's local slope;
+//   - every frame's Vref (and every HDR level's) is dithered by the same
+//     offset, a triangle of +-kDitherAmplitudeCodes DAC codes, one code a frame,
+//     and the frame is computed at the Vref it was actually read at;
+//   - a small signal is divided by k (localSlopeSignalMv).
+// Nothing falls back to a stale value: a row/gear whose fit is too old or not
+// yet filled reads invalid (CellStatus).
+
+// The DAC's millivolts per code (MCP4725 from the 3.3 V rail).
+static constexpr float kDacMvPerCode = 3300.0f / 4096.0f;
+// +-10 codes = +-8.06 mV; a triangle 0 -> +A -> -A -> 0 of 4A steps.
+static constexpr int8_t kDitherAmplitudeCodes = 10;
+// A one-code step needs < 0.05 LSB left of 0.8 mV: 4 tau of the 100 us Vref filter.
+static constexpr uint32_t kDitherSettleUs = 400;
+int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude = kDitherAmplitudeCodes);
+// A reading taken at actualVrefMv, as if read at baseVrefMv (auto range's
+// thresholds and HDR trigger compare it with fixed millivolts).
+float deditherMv(float vMv, float baseVrefMv, float actualVrefMv);
+
+// Local slope: a signal under kSlopeBlendLoMv is divided by k, one over
+// kSlopeBlendHiMv is left as it is (adc_lin covers that scale), and between the
+// two the weight of 1/k falls linearly.
+static constexpr float kSlopeBlendLoMv = 16.0f;
+static constexpr float kSlopeBlendHiMv = 64.0f;
+static constexpr float kSlopeMin = 0.5f;
+static constexpr float kSlopeMax = 1.5f;
+float localSlopeSignalMv(float signalMv, float k);
+
+// The table's dB/dVref at vrefMv (the mean of the two segments at a point): the
+// true change of B a DAC step makes, which the tracker regresses its readings on.
+float calTableSlope(float vrefMv, const float* pointsMv, const float* offMv, size_t count);
+
+// One row at one gear: B readings (y) against the true change of B their DAC
+// offset made (x, mV), as exponentially weighted sums over about kFitWindow
+// reads. y is kept relative to yRef (the table's B) so float sums stay exact.
+static constexpr float kFitWindow = 64.0f;
+static constexpr uint16_t kFitMinReads = 16;
+// Below this spread of x (mV, standard deviation) the slope is not known.
+static constexpr float kFitMinSpreadMv = 3.0f;
+struct BaselineFit {
+  float sw, sx, sy, sxx, sxy;
+  uint16_t n;
+  uint32_t lastMs;
+  void reset();
+  void add(float x, float yRel, uint32_t nowMs);
+  bool filled() const { return n >= kFitMinReads; }
+  // b0 relative to yRef (the shift of B from the table); false until filled.
+  bool intercept(float& b0Rel) const;
+  // k; false until filled, without enough spread, or outside [kSlopeMin, kSlopeMax].
+  bool slope(float& k) const;
+  // Milliseconds since the last read (UINT32_MAX when never read).
+  uint32_t ageMs(uint32_t nowMs) const {
+    if (n == 0) {
+      return 0xFFFFFFFFUL;
+    }
+    const int32_t d = static_cast<int32_t>(nowMs - lastMs);
+    return d < 0 ? 0 : static_cast<uint32_t>(d);
+  }
+};
+
+// What a cell's value in a frame is (the cell_status TLV, wire.json).
+enum class CellStatus : uint8_t { Ok = 0, Under = 1, Over = 2, Invalid = 3 };
+static constexpr size_t kCellStatusMaxCells = 256;
+// The cell_status TLV: flags u8, then 2 bits a cell (already packed). Returns
+// the bytes written, 0 when it does not fit.
+size_t encodeCellStatusTlv(uint8_t flags, const uint8_t* codes, size_t cells, uint8_t* out, size_t capacity);
+inline void putCellStatus(uint8_t* codes, size_t i, CellStatus s) {
+  codes[i / 4] = static_cast<uint8_t>((codes[i / 4] & ~(3u << (2 * (i % 4)))) |
+                                      (static_cast<uint8_t>(s) << (2 * (i % 4))));
+}
+inline CellStatus getCellStatus(const uint8_t* codes, size_t i) {
+  return static_cast<CellStatus>((codes[i / 4] >> (2 * (i % 4))) & 3u);
+}
+
 }  // namespace nhos

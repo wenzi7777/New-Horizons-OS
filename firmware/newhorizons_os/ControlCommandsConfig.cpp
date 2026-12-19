@@ -1065,6 +1065,32 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
     cfg.hdrMaxCols = static_cast<uint8_t>(extractInt(p, "hdr_max_cols", cfg.hdrMaxCols));
     range_->setAutoPolicy(cfg);
   }
+  // Adaptive readout (v2.12; set_readout is this command under its new name):
+  // {"adaptive", "dither", "local_slope", "fine_adc", "max_age_ms",
+  // "fps_floor", "under_mv", "diag_col"}. Keys left out keep their value;
+  // persisted; all off (adaptive false) reads as v2.11.2 did.
+  {
+    static const char* const kReadoutKeys[] = {"\"adaptive\"", "\"dither\"", "\"local_slope\"", "\"fine_adc\"",
+                                               "\"max_age_ms\"", "\"fps_floor\"", "\"under_mv\"", "\"diag_col\""};
+    bool any = false;
+    for (const char* key : kReadoutKeys) {
+      any = any || request.indexOf(key) >= 0;
+    }
+    if (any) {
+      ReadoutConfig rc = range_->readout();
+      rc.adaptive = extractBool(request, "adaptive", rc.adaptive);
+      rc.dither = extractBool(request, "dither", rc.dither);
+      rc.localSlope = extractBool(request, "local_slope", rc.localSlope);
+      rc.fineAdc = extractBool(request, "fine_adc", rc.fineAdc);
+      rc.maxAgeMs = static_cast<uint32_t>(extractInt(request, "max_age_ms", static_cast<int>(rc.maxAgeMs)));
+      rc.fpsFloor = static_cast<uint8_t>(extractInt(request, "fps_floor", rc.fpsFloor));
+      rc.underMv = extractFloat(request, "under_mv", rc.underMv);
+      rc.diagCol = static_cast<int8_t>(extractInt(request, "diag_col", rc.diagCol));
+      if (!range_->setReadout(rc)) {
+        return error(cmd, "readout_no_memory");
+      }
+    }
+  }
   const String mode = extractString(request, "mode");
   if (!mode.isEmpty()) {
     RangeMode next;
@@ -1099,6 +1125,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
   String data = "{\"range\":" + range_->statusJson() + ",\"vref\":" + vref_->statusJson();
   if (restoreFailure[0]) {
     data += ",\"warnings\":[\"vref_restore_failed\"],\"vref_restore_error\":\"" + String(restoreFailure) + "\"";
+  }
+  // {"detail":true}: the tracker's whole table (every gear and row).
+  if (extractBool(request, "detail", false)) {
+    data += ",\"readout_detail\":" + range_->readoutDetailJson();
   }
   data += "}";
   return ok(cmd, "range_updated", data);
@@ -1595,6 +1625,22 @@ String ControlServer::cmdMatrixSample(const CommandContext& ctx) {
   data += ",\"frames\":" + String(static_cast<unsigned long>(scanner_->lastCaptureFrames()));
   const bool conductance = !raw && range_ != nullptr && range_->conductance();
   data += ",\"live_b\":" + String(conductance && range_->wantsLiveB() ? "true" : "false");
+  // Adaptive readout: per cell (row-major) the worst status a captured frame
+  // gave it: 0 ok, 1 under, 2 over, 3 invalid (an invalid cell's value is no
+  // measurement). Without it every cell was ok as far as the device knows.
+  const bool status = conductance && scanner_->lastCaptureHasStatus();
+  data += ",\"adaptive\":" + String(status ? "true" : "false");
+  if (status) {
+    const uint8_t* st = scanner_->lastCaptureStatus();
+    data += ",\"status\":[";
+    for (size_t r = 0; r < rows; ++r) {
+      for (size_t c = 0; c < cols; ++c) {
+        if (r || c) data += ",";
+        data += String(static_cast<unsigned>(st[c * rows + r] & 3));
+      }
+    }
+    data += "]";
+  }
   data += String(",\"unit\":\"") + (conductance ? "uS" : "mV") + "\",\"matrix\":[";
   // captureAllBlockMedians is column-major; the reply is row-major.
   for (size_t r = 0; r < rows; ++r) {

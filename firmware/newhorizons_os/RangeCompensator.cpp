@@ -71,8 +71,58 @@ struct PolicyBlob {
   uint32_t holdMs;
 };
 constexpr uint8_t kPolicyVersion = 1;
+// Adaptive readout (set_readout, v2.12).
+constexpr const char* kReadoutKey = "rng_rdo";
+struct ReadoutBlob {
+  uint8_t version;
+  uint8_t flags;  // bit 0 adaptive, 1 dither, 2 local slope, 3 fine ADC
+  uint8_t fpsFloor;
+  int8_t diagCol;
+  uint32_t maxAgeMs;
+  float underMv;
+};
+constexpr uint8_t kReadoutVersion = 1;
+// The tracker reads each row this many times and keeps the median (a single
+// read now and then lands several mV low).
+constexpr int kTrackerReads = 3;
+// A slot that stays on the frame's gear moves the DAC up to 2 x 10 codes.
+constexpr uint32_t kTrackerSameGearSettleUs = 600;
+float median3(float* v, int n) {
+  if (n <= 1) {
+    return v[0];
+  }
+  if (n == 2) {
+    return 0.5f * (v[0] + v[1]);
+  }
+  float a = v[0], b = v[1], c = v[2];
+  if (a > b) { const float t = a; a = b; b = t; }
+  if (b > c) { const float t = b; b = c; c = t; }
+  if (a > b) { const float t = a; a = b; b = t; }
+  return b;
+}
 static_assert(kRows <= 32, "the saturation mask is one bit per row");
 }  // namespace
+
+bool ReadoutConfig::sanitize() {
+  bool same = true;
+  if (fpsFloor < 10 || fpsFloor > 120) {
+    fpsFloor = fpsFloor < 10 ? 10 : 120;
+    same = false;
+  }
+  if (maxAgeMs < 200 || maxAgeMs > 60000) {
+    maxAgeMs = maxAgeMs < 200 ? 200 : 60000;
+    same = false;
+  }
+  if (!(underMv >= 0.0f) || underMv > 50.0f) {
+    underMv = underMv > 50.0f ? 50.0f : 0.0f;
+    same = false;
+  }
+  if (diagCol < -1 || diagCol >= static_cast<int8_t>(kCols)) {
+    diagCol = -1;
+    same = false;
+  }
+  return same;
+}
 
 const char* rfbRowStatusName(RfbRowStatus status) {
   switch (status) {
@@ -197,6 +247,26 @@ void RangeCompensator::begin(Storage& storage) {
   if (v2_ != nullptr) {
     v2_->policy.configure(policyCfg_);
   }
+  ReadoutBlob rb = {};
+  if (prefs.getBytesLength(kReadoutKey) == sizeof(rb) && prefs.getBytes(kReadoutKey, &rb, sizeof(rb)) == sizeof(rb) &&
+      rb.version == kReadoutVersion) {
+    readoutCfg_.adaptive = (rb.flags & 0x01) != 0;
+    readoutCfg_.dither = (rb.flags & 0x02) != 0;
+    readoutCfg_.localSlope = (rb.flags & 0x04) != 0;
+    readoutCfg_.fineAdc = (rb.flags & 0x08) != 0;
+    readoutCfg_.fpsFloor = rb.fpsFloor;
+    readoutCfg_.diagCol = rb.diagCol;
+    readoutCfg_.maxAgeMs = rb.maxAgeMs;
+    readoutCfg_.underMv = rb.underMv;
+    readoutCfg_.sanitize();
+  }
+  if (readoutCfg_.adaptive) {
+    // Every boot starts with an empty tracker: cells read invalid until it fills.
+    tracker_ = new (std::nothrow) Tracker();
+    if (tracker_ == nullptr) {
+      readoutCfg_.adaptive = false;
+    }
+  }
   rebuildGears();
   resetWindow(millis());
 #endif
@@ -239,6 +309,7 @@ void RangeCompensator::rebuildGears() {
   t.on = calOn_;
   t.rowMask = calRowMask_;
   t.rows = kRows;
+  t.shift = tracker_ != nullptr ? tracker_->shiftRaw : nullptr;
   v2_->policy.setTable(t);
   v2_->policy.setCeilingMv(autoCeilingMv_);
 }
@@ -296,6 +367,7 @@ bool RangeCompensator::setAdcLinearization(bool on) {
   for (size_t r = 0; r < kRows; ++r) {
     liveB_[r].reset();
   }
+  resetTracker();
   saveSettings();
   return true;
 }
@@ -368,14 +440,20 @@ void RangeCompensator::setVrefMv(float mv) {
 }
 
 void RangeCompensator::waitVrefSettled() {
-  if (!vrefMoving_) {
-    return;
+  if (vrefMoving_) {
+    const uint32_t elapsed = micros() - vrefChangedUs_;
+    if (elapsed < kVrefSettleUs) {
+      delayMicroseconds(kVrefSettleUs - elapsed);
+    }
+    vrefMoving_ = false;
   }
-  const uint32_t elapsed = micros() - vrefChangedUs_;
-  if (elapsed < kVrefSettleUs) {
-    delayMicroseconds(kVrefSettleUs - elapsed);
+  if (dacSettlePending_) {
+    const uint32_t elapsed = micros() - dacSettleFromUs_;
+    if (elapsed < dacSettleNeedUs_) {
+      delayMicroseconds(dacSettleNeedUs_ - elapsed);
+    }
+    dacSettlePending_ = false;
   }
-  vrefMoving_ = false;
 }
 
 void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, const RfbRowStatus* status,
@@ -406,6 +484,7 @@ void RangeCompensator::dropCalTable() {
   for (size_t r = 0; r < kRows; ++r) {
     liveB_[r].reset();
   }
+  resetTracker();
   calPoints_ = 0;
   calRowMask_ = 0;
   adcLinMask_ = 0;
@@ -483,7 +562,7 @@ size_t RangeCompensator::rfbKnownRows() const {
   return n;
 }
 
-void RangeCompensator::beginFrame(size_t rows, size_t cols) {
+void RangeCompensator::beginFrame(size_t rows, size_t cols, bool capture) {
   frameSatMask_ = 0;
   frameRows_ = rows;
   frameCols_ = cols;
@@ -492,12 +571,31 @@ void RangeCompensator::beginFrame(size_t rows, size_t cols) {
   frameLevels_ = 0;
   frameHasCodes_ = false;
   frameOutMask_ = 0;
+  frameCapture_ = capture;
   // v2 reads a frame only on one of its gears: right after someone else moved
   // Vref the frame is read as is, and service() puts Vref back on a gear.
-  frameV2_ = v2Active() && !bypass_ && rows * cols <= kAutoMaxCells && cols <= 32 &&
+  // A captured frame (matrix_sample) is read at whatever Vref is set.
+  frameV2_ = !capture && v2Active() && !bypass_ && rows * cols <= kAutoMaxCells && cols <= 32 &&
              v2_->policy.onGear(vrefMv_, v2_->policy.gear());
   if (frameV2_) {
     memset(v2_->want, 0, sizeof(v2_->want));
+  }
+  // Adaptive readout: the frame at its dither offset (written at the end of
+  // the last frame, so normally already settled), read at the Vref it is.
+  frameAdaptive_ = adaptiveActive() && rows * cols <= kCellStatusMaxCells;
+  frameInvalid_ = false;
+  frameHasStatus_ = false;
+  memset(frameStatus_, 0, sizeof(frameStatus_));
+  frameNowMs_ = millis();
+  if (frameAdaptive_) {
+    const uint16_t base = vref_->vrefMv();
+    const int8_t o = readoutCfg_.dither ? ditherOffsetCodes(ditherStep_) : 0;
+    if (!writeDither(base, o, 0)) {
+      frameInvalid_ = true;  // the DAC did not take it: nothing in this frame is known
+    }
+    waitVrefSettled();
+    frameOffset_ = o;
+    frameActualMv_ = dacActualMv_;
   }
 }
 
@@ -565,16 +663,29 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
       framePeakMv_ = rawMv;
     }
   }
-  const float value = toConductance(row, colPin, rawMv, vrefMv_, false);
+  float value = 0.0f;
+  // Auto range compares readings with fixed millivolts: a dithered one as if
+  // read at the gear's own Vref (a clipped one stays clipped).
+  float policyMv = rawMv;
+  if (frameAdaptive_) {
+    CellStatus st = CellStatus::Ok;
+    value = adaptiveValue(row, colPin, rawMv, vrefMv_, frameActualMv_, false, st);
+    setCellStatus(row, col, st);
+    if (!isSaturatedMv(rawMv)) {
+      policyMv = deditherMv(rawMv, vref_->codeMv(vref_->vrefMv()), frameActualMv_);
+    }
+  } else {
+    value = toConductance(row, colPin, rawMv, vrefMv_, false);
+  }
   if (frameV2_ && row < frameRows_ && col < frameCols_) {
     const size_t i = row * frameCols_ + col;
     const bool counts = v2_->policy.rowInTable(row) && rfb > 0.0f;
     AutoCell& cell = v2_->cells[i];
     cell.gUs = value;
-    cell.rawMv = counts ? rawMv : 0.0f;
+    cell.rawMv = counts ? policyMv : 0.0f;
     cell.code = kCellMain;
     cell.gear = static_cast<uint8_t>(v2_->policy.gear());
-    if (counts && v2_->policy.wantsReread(rawMv)) {
+    if (counts && v2_->policy.wantsReread(policyMv)) {
       v2_->want[i] = 1;
       hdrColMask_ |= (1UL << col);
     }
@@ -619,7 +730,17 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
   }
   const float mv = p.gearMv(gear);
   const uint32_t dacStartUs = micros();
-  const bool written = vref_->writeTransientMv(static_cast<uint16_t>(mv + 0.5f));
+  bool written = false;
+  if (frameAdaptive_) {
+    // The level is dithered by the frame's own offset.
+    written = writeDither(static_cast<uint16_t>(mv + 0.5f), frameOffset_, kVrefSettleUs);
+    hdrActualMv_ = dacActualMv_;
+    if (!written) {
+      frameInvalid_ = true;
+    }
+  } else {
+    written = vref_->writeTransientMv(static_cast<uint16_t>(mv + 0.5f));
+  }
   hdrFrameDacUs_ += micros() - dacStartUs;
   if (!written) {
     return false;
@@ -629,7 +750,11 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
   hdrVrefMv_ = mv;
   frameLevels_ = level;
   frameLevelMv_[level - 1] = static_cast<uint16_t>(mv + 0.5f);
-  delayMicroseconds(kVrefSettleUs);
+  if (frameAdaptive_) {
+    waitVrefSettled();
+  } else {
+    delayMicroseconds(kVrefSettleUs);
+  }
   return true;
 }
 
@@ -638,11 +763,22 @@ bool RangeCompensator::hdrWants(size_t row, size_t col) const {
 }
 
 float RangeCompensator::processReread(size_t row, size_t col, uint8_t colPin, float rawMv) {
-  const float value = toConductance(row, colPin, rawMv, hdrVrefMv_, true);
+  float value = 0.0f;
+  float policyMv = rawMv;
+  if (frameAdaptive_) {
+    CellStatus st = CellStatus::Ok;
+    value = adaptiveValue(row, colPin, rawMv, hdrVrefMv_, hdrActualMv_, true, st);
+    setCellStatus(row, col, st);
+    if (!isSaturatedMv(rawMv)) {
+      policyMv = deditherMv(rawMv, vref_->codeMv(static_cast<uint16_t>(hdrVrefMv_ + 0.5f)), hdrActualMv_);
+    }
+  } else {
+    value = toConductance(row, colPin, rawMv, hdrVrefMv_, true);
+  }
   const size_t i = row * frameCols_ + col;
   AutoCell& cell = v2_->cells[i];
   cell.gUs = value;
-  cell.rawMv = rawMv;
+  cell.rawMv = policyMv;
   cell.code = hdrLevel_;
   cell.gear = hdrGear_;
   v2_->want[i] = isSaturatedMv(rawMv) ? 1 : 0;  // the next level, if any
@@ -666,7 +802,11 @@ void RangeCompensator::hdrFinish() {
   }
   if (vref_ != nullptr) {
     const uint32_t dacStartUs = micros();
-    vref_->restoreDac();
+    if (frameAdaptive_) {
+      prepareNextFrameDac(kVrefSettleUs);  // straight to the next frame's dither offset
+    } else {
+      vref_->restoreDac();
+    }
     hdrFrameDacUs_ += micros() - dacStartUs;
   }
   // The next frame waits the filter out (waitVrefSettled).
@@ -702,8 +842,18 @@ void RangeCompensator::endFrame(uint32_t nowMs) {
     }
     lastDecision_ = v2_->policy.endFrame(v2_->cells, frameRows_, frameCols_, nowMs);
     frameSatMask_ = frameOutMask_;
+    if (frameAdaptive_) {
+      for (size_t i = 0; i < n; ++i) {
+        if (v2_->cells[i].code == kCellOutOfRange) {
+          putCellStatus(frameStatus_, i, CellStatus::Over);
+        }
+      }
+    }
   } else {
     lastDecision_ = AutoDecision::Hold;
+  }
+  if (frameAdaptive_) {
+    captureFrameEnd();
   }
   lastSatMask_ = frameSatMask_;
   haveFrame_ = true;
@@ -716,6 +866,484 @@ void RangeCompensator::endFrame(uint32_t nowMs) {
   peakWindow_.add(framePeakMv_, nowMs);
   framePeakMv_ = 0.0f;
   ++framesAtVref_;
+}
+
+void RangeCompensator::captureFrameEnd() {
+  if (!frameAdaptive_) {
+    return;
+  }
+  const size_t n = frameRows_ * frameCols_;
+  if (frameInvalid_) {
+    for (size_t i = 0; i < n; ++i) {
+      putCellStatus(frameStatus_, i, CellStatus::Invalid);
+    }
+    ++invalidFrames_;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    switch (getCellStatus(frameStatus_, i)) {
+      case CellStatus::Ok: break;
+      case CellStatus::Under: ++underCells_; frameHasStatus_ = true; break;
+      case CellStatus::Over: ++overCells_; frameHasStatus_ = true; break;
+      case CellStatus::Invalid: ++invalidCells_; frameHasStatus_ = true; break;
+    }
+  }
+  // The next frame's dither offset, now, so it settles while nothing reads.
+  prepareNextFrameDac(0);
+  if (readoutCfg_.dither) {
+    ++ditherStep_;
+  }
+}
+
+// ---- Adaptive readout -------------------------------------------------------
+
+bool RangeCompensator::setReadout(const ReadoutConfig& config) {
+  if (!enabled_) {
+    return false;
+  }
+  ReadoutConfig next = config;
+  next.sanitize();
+  bool reset = next.adaptive != readoutCfg_.adaptive || next.fineAdc != readoutCfg_.fineAdc;
+  if (next.adaptive && tracker_ == nullptr) {
+    tracker_ = new (std::nothrow) Tracker();
+    if (tracker_ == nullptr) {
+      return false;
+    }
+    reset = true;
+  }
+  readoutCfg_ = next;
+  rebuildGears();  // the policy's prediction follows the tracker's shifts
+  if (reset) {
+    resetTracker();
+  }
+  if (!readoutCfg_.adaptive) {
+    // Off: the DAC back on the plain Vref, as before.
+    if (dacValid_ && vref_ != nullptr) {
+      vref_->restoreDac();
+      vrefMoving_ = true;
+      vrefChangedUs_ = micros();
+    }
+    dacValid_ = false;
+  }
+  saveReadout();
+  return true;
+}
+
+void RangeCompensator::saveReadout() {
+  if (storage_ == nullptr) {
+    return;
+  }
+  ReadoutBlob rb = {};
+  rb.version = kReadoutVersion;
+  rb.flags = static_cast<uint8_t>((readoutCfg_.adaptive ? 0x01 : 0) | (readoutCfg_.dither ? 0x02 : 0) |
+                                  (readoutCfg_.localSlope ? 0x04 : 0) | (readoutCfg_.fineAdc ? 0x08 : 0));
+  rb.fpsFloor = readoutCfg_.fpsFloor;
+  rb.diagCol = readoutCfg_.diagCol;
+  rb.maxAgeMs = readoutCfg_.maxAgeMs;
+  rb.underMv = readoutCfg_.underMv;
+  storage_->prefs().putBytes(kReadoutKey, &rb, sizeof(rb));
+}
+
+bool RangeCompensator::adaptiveActive() const {
+  return enabled_ && readoutCfg_.adaptive && tracker_ != nullptr && !bypass_ && mode_ != RangeMode::Raw &&
+         calibrated() && vref_ != nullptr && vref_->available();
+}
+
+void RangeCompensator::resetTracker() {
+  if (tracker_ != nullptr) {
+    memset(tracker_, 0, sizeof(Tracker));
+  }
+  dacValid_ = false;
+}
+
+int RangeCompensator::entryFor(float baseMv) const {
+  for (size_t g = 0; g < calPoints_; ++g) {
+    const float d = calPointsMv_[g] - baseMv;
+    if (d <= kGearToleranceMv && d >= -kGearToleranceMv) {
+      return static_cast<int>(g);
+    }
+  }
+  if (tracker_ != nullptr && tracker_->customMv > 0.0f) {
+    const float d = tracker_->customMv - baseMv;
+    if (d <= kGearToleranceMv && d >= -kGearToleranceMv) {
+      return static_cast<int>(kCalTableMaxPoints);
+    }
+  }
+  return -1;
+}
+
+float RangeCompensator::entryMv(int e) const {
+  if (e >= 0 && e < static_cast<int>(kCalTableMaxPoints)) {
+    return calPointsMv_[e];
+  }
+  return tracker_ != nullptr ? tracker_->customMv : 0.0f;
+}
+
+float RangeCompensator::entryTableB(size_t row, int e, bool lin) const {
+  const float* off = lin ? calOffLin_[row] : calOff_[row];
+  if (e >= 0 && e < static_cast<int>(kCalTableMaxPoints)) {
+    return off[e];
+  }
+  const float* on = lin ? calOnLin_[row] : calOn_[row];
+  float b = 0.0f, c = 0.0f;
+  calTableAt(entryMv(e), calPointsMv_, off, on, calPoints_, b, c);
+  return b;
+}
+
+bool RangeCompensator::predictB(size_t row, float baseMv, float actualMv, BPrediction& out) const {
+  if (tracker_ == nullptr || row >= kRows) {
+    return false;
+  }
+  const int e = entryFor(baseMv);
+  if (e < 0) {
+    return false;
+  }
+  const BaselineFit& f = tracker_->fit[row][e];
+  if (!f.filled() || f.ageMs(frameNowMs_) > readoutCfg_.maxAgeMs) {
+    return false;  // no live B, or one too old to stand for now: the cell is invalid
+  }
+  float b0 = 0.0f;
+  if (!f.intercept(b0)) {
+    return false;
+  }
+  const bool lin = rowLin(row);
+  const float em = entryMv(e);
+  const float beta = calTableSlope(em, calPointsMv_, lin ? calOffLin_[row] : calOff_[row], calPoints_);
+  const float x = beta * (actualMv - vref_->codeMv(static_cast<uint16_t>(em + 0.5f)));
+  float k = 1.0f;
+  out.haveK = f.slope(k);
+  out.k = out.haveK ? k : 1.0f;
+  out.bMv = entryTableB(row, e, lin) + b0 + out.k * x;
+  return true;
+}
+
+float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, float baseMv, float actualMv,
+                                      bool reread, CellStatus& status) {
+  status = CellStatus::Invalid;
+  if (row >= kRows || (calRowMask_ & (1UL << row)) == 0 || !(rfb_[row] > 0.0f)) {
+    return 0.0f;  // a row with no table measures nothing
+  }
+  const bool lin = rowLin(row);
+  const float* off = lin ? calOffLin_[row] : calOff_[row];
+  const float* on = lin ? calOnLin_[row] : calOn_[row];
+  BPrediction bp;
+  const bool haveB = predictB(row, baseMv, actualMv, bp);
+  if (colPin == kLeakColumnPin && !reread) {
+    // Column 13 itself: kept for the leak of this row's later cells, with
+    // the B and Vref it was read at.
+    leakV13_[row] = rawMv;
+    leakValid_[row] = haveB;
+    leakActualMv_[row] = actualMv;
+    leakBMv_[row] = bp.bMv;
+  }
+  if (!haveB) {
+    return 0.0f;
+  }
+  float v = lin ? adcLinearMv(rawMv, adcLin_[row]) : rawMv;
+  if (colPin != kLeakColumnPin && leakComp_ && leakValid_[row]) {
+    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
+    float b13 = 0.0f, c13 = 0.0f;
+    if (calTableAt(leakActualMv_[row], calPointsMv_, off, on, calPoints_, b13, c13)) {
+      float leak = leakFromTableMv(v13, leakActualMv_[row], calPointsMv_, off, on, calPoints_, kLeakResistorOhm,
+                                   leakBMv_[row] - b13);
+      if (reread) {
+        float b1 = 0.0f, c1 = 0.0f;
+        if (calTableAt(actualMv, calPointsMv_, off, on, calPoints_, b1, c1) && c13 - b13 > 0.0f) {
+          leak *= (c1 - b1) / (c13 - b13);
+        }
+      }
+      v -= leak;
+    }
+  }
+  float b = 0.0f, c = 0.0f;
+  if (!calTableAt(actualMv, calPointsMv_, off, on, calPoints_, b, c)) {
+    return 0.0f;
+  }
+  float signal = v - bp.bMv;
+  if (readoutCfg_.localSlope) {
+    const float a = signal < 0.0f ? -signal : signal;
+    if (!bp.haveK && a < kSlopeBlendHiMv) {
+      return 0.0f;  // a small signal needs k and there is none yet
+    }
+    signal = localSlopeSignalMv(signal, bp.k);
+  }
+  if (isSaturatedMv(rawMv)) {
+    status = CellStatus::Over;
+  } else if (readoutCfg_.underMv > 0.0f && signal < readoutCfg_.underMv) {
+    status = CellStatus::Under;
+  } else {
+    status = CellStatus::Ok;
+  }
+  if (!(signal > 0.0f)) {
+    return 0.0f;
+  }
+  return signal / (c - b) * (1.0e6f / kCalResistorOhm);
+}
+
+bool RangeCompensator::writeDither(uint16_t baseMv, int8_t offset, uint32_t settleUs) {
+  if (vref_ == nullptr) {
+    return false;
+  }
+  const bool ours = dacValid_ && dacWritesSeen_ == vref_->dacWrites();
+  if (ours && dacBase_ == baseMv && dacOffset_ == offset) {
+    return true;
+  }
+  uint32_t need = settleUs;
+  if (need == 0) {
+    const int d = (ours && dacBase_ == baseMv) ? (offset > dacOffset_ ? offset - dacOffset_ : dacOffset_ - offset) : 1000;
+    need = d <= 1 ? kDitherSettleUs : (d <= 2 * kDitherAmplitudeCodes + 4 ? kTrackerSameGearSettleUs : kVrefSettleUs);
+  }
+  float actual = 0.0f;
+  const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual);
+  dacValid_ = ok;
+  dacBase_ = baseMv;
+  dacOffset_ = offset;
+  dacActualMv_ = ok ? actual : vref_->codeMv(baseMv);
+  dacWritesSeen_ = vref_->dacWrites();
+  // An earlier wait still running keeps whichever ends later.
+  const uint32_t now = micros();
+  if (dacSettlePending_) {
+    const uint32_t left = dacSettleNeedUs_ > now - dacSettleFromUs_ ? dacSettleNeedUs_ - (now - dacSettleFromUs_) : 0;
+    need = left > need ? left : need;
+  }
+  dacSettlePending_ = true;
+  dacSettleFromUs_ = now;
+  dacSettleNeedUs_ = need;
+  return ok;
+}
+
+void RangeCompensator::prepareNextFrameDac(uint32_t settleUs) {
+  if (!adaptiveActive()) {
+    return;
+  }
+  const int8_t o = readoutCfg_.dither ? ditherOffsetCodes(ditherStep_ + 1) : 0;
+  writeDither(vref_->vrefMv(), o, settleUs);
+}
+
+void RangeCompensator::setCellStatus(size_t row, size_t col, CellStatus s) {
+  if (row < frameRows_ && col < frameCols_ && row * frameCols_ + col < kCellStatusMaxCells) {
+    putCellStatus(frameStatus_, row * frameCols_ + col, s);
+  }
+}
+
+CellStatus RangeCompensator::cellStatus(size_t i) const {
+  if (!frameAdaptive_ || i >= frameRows_ * frameCols_ || i >= kCellStatusMaxCells) {
+    return CellStatus::Ok;
+  }
+  return getCellStatus(frameStatus_, i);
+}
+
+uint32_t RangeCompensator::trackerCostUs() const { return trackerCostEstUs_ + kVrefSettleUs; }
+
+bool RangeCompensator::trackerStarving(uint32_t nowMs) const {
+  if (!adaptiveActive()) {
+    return false;
+  }
+  const uint32_t limit = readoutCfg_.maxAgeMs / 2;
+  auto stale = [&](int e) {
+    for (size_t r = 0; r < kRows; ++r) {
+      if ((calRowMask_ & (1UL << r)) == 0 || !(rfb_[r] > 0.0f)) {
+        continue;
+      }
+      const BaselineFit& f = tracker_->fit[r][e];
+      if (!f.filled() || f.ageMs(nowMs) > limit) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const int cur = entryFor(vrefMv_);
+  if (cur < 0 || stale(cur)) {
+    return true;
+  }
+  if (v2Active()) {
+    const float ceiling = static_cast<float>(vref_->ceilingMv());
+    for (size_t g = 0; g < v2_->policy.usableGears(); ++g) {
+      if (calPointsMv_[g] <= ceiling + 0.5f && stale(static_cast<int>(g))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, bool forced) {
+  if (!adaptiveActive() || read == nullptr) {
+    return;
+  }
+  const uint32_t t0 = micros();
+  const uint32_t nowMs = millis();
+  int cur = entryFor(vrefMv_);
+  if (cur < 0) {
+    // An off-grid Vref (set_vref between table points): the extra entry follows it.
+    const int e = static_cast<int>(kCalTableMaxPoints);
+    for (size_t r = 0; r < kRows; ++r) {
+      tracker_->fit[r][e].reset();
+    }
+    tracker_->phase[e] = 0;
+    tracker_->customMv = vrefMv_;
+    cur = e;
+  }
+  int use = cur;
+  if (v2Active() && (trackerSlots_ & 1U) != 0) {
+    // Every other slot: the usable gear read longest ago (never read first).
+    const float ceiling = static_cast<float>(vref_->ceilingMv());
+    uint32_t oldest = 0;
+    int pick = -1;
+    for (size_t g = 0; g < v2_->policy.usableGears(); ++g) {
+      if (static_cast<int>(g) == cur || calPointsMv_[g] > ceiling + 0.5f) {
+        continue;
+      }
+      uint32_t age = 0;
+      for (size_t r = 0; r < kRows; ++r) {
+        if ((calRowMask_ & (1UL << r)) == 0) {
+          continue;
+        }
+        const BaselineFit& f = tracker_->fit[r][g];
+        const uint32_t a = f.filled() ? f.ageMs(nowMs) : 0xFFFFFFFFUL;
+        age = a > age ? a : age;
+      }
+      if (pick < 0 || age > oldest) {
+        pick = static_cast<int>(g);
+        oldest = age;
+      }
+    }
+    if (pick >= 0) {
+      use = pick;
+    }
+  }
+  const float em = entryMv(use);
+  const uint16_t emU = static_cast<uint16_t>(em + 0.5f);
+  // Its own triangle, 7 codes a visit: the first few visits already spread.
+  const int8_t o = ditherOffsetCodes(tracker_->phase[use]++ * 7U);
+  const bool moved = use != cur;
+  if (!writeDither(emU, o, moved ? kVrefSettleUs : kTrackerSameGearSettleUs)) {
+    ++trackerFails_;
+    dacValid_ = false;
+    return;
+  }
+  waitVrefSettled();
+  const float actual = dacActualMv_;
+  const float codeBase = vref_->codeMv(emU);
+  const bool diag = readoutCfg_.diagCol >= 0 && !moved && (trackerSlots_ % 4U) == 0;
+  for (size_t r = 0; r < rows && r < kRows; ++r) {
+    if ((calRowMask_ & (1UL << r)) == 0 || !(rfb_[r] > 0.0f)) {
+      continue;
+    }
+    float v[kTrackerReads];
+    int good = 0;
+    for (int i = 0; i < kTrackerReads; ++i) {
+      bool ok = true;
+      const float mv = read(ctx, r, -1, &ok);
+      if (ok) {
+        v[good++] = mv;
+      }
+    }
+    if (good == 0) {
+      continue;
+    }
+    const bool lin = rowLin(r);
+    float y = median3(v, good);
+    if (lin) {
+      y = adcLinearMv(y, adcLin_[r]);
+    }
+    const float beta = calTableSlope(em, calPointsMv_, lin ? calOffLin_[r] : calOff_[r], calPoints_);
+    const float x = beta * (actual - codeBase);
+    const float yRef = entryTableB(r, use, lin);
+    BaselineFit& f = tracker_->fit[r][use];
+    f.add(x, y - yRef, nowMs);
+    float b0 = 0.0f;
+    const bool haveB0 = f.intercept(b0);
+    if (use < static_cast<int>(kCalTableMaxPoints) && haveB0) {
+      tracker_->shiftRaw[r][use] = b0;
+    }
+    if (diag && haveB0) {
+      bool ok = true;
+      float d = read(ctx, r, readoutCfg_.diagCol, &ok);
+      if (ok) {
+        if (lin) {
+          d = adcLinearMv(d, adcLin_[r]);
+        }
+        float k = 1.0f;
+        if (!f.slope(k)) {
+          k = 1.0f;
+        }
+        const float resid = d - (yRef + b0 + k * x);
+        uint32_t& n = tracker_->diagN[r];
+        if (n < 64) {
+          ++n;
+        }
+        tracker_->diagMv[r] += (resid - tracker_->diagMv[r]) / static_cast<float>(n);
+      }
+    }
+  }
+  // Back to the next frame's Vref; the frame waits the settle out.
+  writeDither(vref_->vrefMv(), readoutCfg_.dither ? ditherOffsetCodes(ditherStep_) : 0,
+              moved ? kVrefSettleUs : kTrackerSameGearSettleUs);
+  const uint32_t us = micros() - t0;
+  trackerLastUs_ = us;
+  trackerSumUs_ += us;
+  if (us > trackerMaxUs_) {
+    trackerMaxUs_ = us;
+  }
+  // The cost estimate: up at once, down slowly (a slot to another gear costs more).
+  trackerCostEstUs_ = us > trackerCostEstUs_ ? us : trackerCostEstUs_ - (trackerCostEstUs_ - us) / 32;
+  ++trackerSlots_;
+  if (forced) {
+    ++trackerForced_;
+  }
+}
+
+void RangeCompensator::noteFrameUs(uint32_t periodUs) {
+  frameUsLast_ = periodUs;
+  if (periodUs > frameUsMax_) {
+    frameUsMax_ = periodUs;
+  }
+  if (adaptiveActive() && readoutCfg_.fpsFloor > 0 && periodUs > 1000000UL / readoutCfg_.fpsFloor) {
+    ++floorMisses_;
+  }
+}
+
+String RangeCompensator::readoutDetailJson() const {
+  String out = "{";
+  bool first = true;
+  jsonBoolField(out, "active", adaptiveActive(), first);
+  out += ",\"entries\":[";
+  bool fe = true;
+  if (tracker_ != nullptr) {
+    const uint32_t nowMs = millis();
+    for (int e = 0; e < kTrackerEntries; ++e) {
+      if (e < static_cast<int>(kCalTableMaxPoints) ? static_cast<size_t>(e) >= calPoints_ : !(tracker_->customMv > 0.0f)) {
+        continue;
+      }
+      String shift = "[", slope = "[", age = "[", n = "[";
+      for (size_t r = 0; r < kRows; ++r) {
+        const BaselineFit& f = tracker_->fit[r][e];
+        float b0 = 0.0f, k = 0.0f;
+        if (r) {
+          shift += ",";
+          slope += ",";
+          age += ",";
+          n += ",";
+        }
+        shift += f.intercept(b0) ? String(b0, 2) : String("null");
+        slope += f.slope(k) ? String(k, 3) : String("null");
+        age += f.n > 0 ? String(static_cast<unsigned long>(f.ageMs(nowMs))) : String("null");
+        n += String(static_cast<unsigned long>(f.n));
+      }
+      if (!fe) {
+        out += ",";
+      }
+      fe = false;
+      out += "{\"mv\":";
+      out += String(entryMv(e), 1);
+      out += ",\"shift_mv\":" + shift + "]";
+      out += ",\"k\":" + slope + "]";
+      out += ",\"age_ms\":" + age + "]";
+      out += ",\"n\":" + n + "]}";
+    }
+  }
+  out += "]}";
+  return out;
 }
 
 void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
@@ -833,6 +1461,10 @@ size_t RangeCompensator::encodeFrameTlv(uint8_t* out, size_t capacity) const {
     len += encodeRangeCellsTlv(frameLevelMv_, frameLevels_, frameCodes_, frameRows_ * frameCols_, out + len,
                                capacity - len);
   }
+  if (len > 0 && frameAdaptive_ && frameHasStatus_) {
+    len += encodeCellStatusTlv(frameInvalid_ ? kCellStatusFlagFrameInvalid : 0, frameStatus_, frameRows_ * frameCols_,
+                               out + len, capacity - len);
+  }
   return len;
 }
 
@@ -867,6 +1499,65 @@ String RangeCompensator::statusJson() const {
       out += known ? String(v, 2) : String("null");
     }
     out += "]";
+  }
+  {
+    // Adaptive readout (set_readout): the settings, the frame just read, the
+    // tracker, and per row the live B / k / age at the current Vref.
+    String ro = "{";
+    bool rf = true;
+    jsonBoolField(ro, "adaptive", readoutCfg_.adaptive, rf);
+    jsonBoolField(ro, "active", adaptiveActive(), rf);
+    jsonBoolField(ro, "dither", readoutCfg_.dither, rf);
+    jsonBoolField(ro, "local_slope", readoutCfg_.localSlope, rf);
+    jsonBoolField(ro, "fine_adc", readoutCfg_.fineAdc, rf);
+    jsonUnsignedField(ro, "max_age_ms", readoutCfg_.maxAgeMs, rf);
+    jsonUnsignedField(ro, "fps_floor", readoutCfg_.fpsFloor, rf);
+    jsonRawField(ro, "under_mv", String(readoutCfg_.underMv, 2), rf);
+    jsonRawField(ro, "diag_col", String(static_cast<int>(readoutCfg_.diagCol)), rf);
+    jsonRawField(ro, "dither_offset_codes", String(static_cast<int>(frameOffset_)), rf);
+    jsonRawField(ro, "frame_vref_actual_mv", String(frameActualMv_, 2), rf);
+    jsonUnsignedField(ro, "frame_period_us", frameUsLast_, rf);
+    jsonUnsignedField(ro, "frame_period_max_us", frameUsMax_, rf);
+    jsonUnsignedField(ro, "floor_misses", floorMisses_, rf);
+    jsonUnsignedField(ro, "tracker_slots", trackerSlots_, rf);
+    jsonUnsignedField(ro, "tracker_forced", trackerForced_, rf);
+    jsonUnsignedField(ro, "tracker_skips", trackerSkips_, rf);
+    jsonUnsignedField(ro, "tracker_fails", trackerFails_, rf);
+    jsonUnsignedField(ro, "tracker_last_us", trackerLastUs_, rf);
+    jsonUnsignedField(ro, "tracker_max_us", trackerMaxUs_, rf);
+    jsonUnsignedField(ro, "tracker_cost_us", trackerCostUs(), rf);
+    jsonUnsignedField(ro, "tracker_sum_ms", static_cast<uint32_t>(trackerSumUs_ / 1000), rf);
+    jsonUnsignedField(ro, "invalid_frames", invalidFrames_, rf);
+    jsonUnsignedField(ro, "invalid_cells", invalidCells_, rf);
+    jsonUnsignedField(ro, "under_cells", underCells_, rf);
+    jsonUnsignedField(ro, "over_cells", overCells_, rf);
+    if (tracker_ != nullptr) {
+      const int e = entryFor(vrefMv_);
+      const uint32_t nowMs = millis();
+      String shift = "[", slope = "[", age = "[", diag = "[";
+      for (size_t r = 0; r < kRows; ++r) {
+        if (r) {
+          shift += ",";
+          slope += ",";
+          age += ",";
+          diag += ",";
+        }
+        float b0 = 0.0f, k = 0.0f;
+        const BaselineFit* f = e >= 0 ? &tracker_->fit[r][e] : nullptr;
+        shift += (f != nullptr && f->intercept(b0)) ? String(b0, 2) : String("null");
+        slope += (f != nullptr && f->slope(k)) ? String(k, 3) : String("null");
+        age += (f != nullptr && f->n > 0) ? String(static_cast<unsigned long>(f->ageMs(nowMs))) : String("null");
+        diag += tracker_->diagN[r] > 0 ? String(tracker_->diagMv[r], 2) : String("null");
+      }
+      jsonRawField(ro, "live_b_shift_mv", shift + "]", rf);
+      jsonRawField(ro, "local_slope_k", slope + "]", rf);
+      jsonRawField(ro, "baseline_age_ms", age + "]", rf);
+      if (readoutCfg_.diagCol >= 0) {
+        jsonRawField(ro, "diag_driven_minus_idle_mv", diag + "]", rf);
+      }
+    }
+    ro += "}";
+    jsonRawField(out, "readout", ro, first);
   }
   jsonUnsignedField(out, "vref_mv", static_cast<uint32_t>(vrefMv_ + 0.5f), first);
   jsonUnsignedField(out, "auto_ceiling_mv", static_cast<uint32_t>(autoCeilingMv_ + 0.5f), first);

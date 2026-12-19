@@ -33,13 +33,14 @@ constexpr size_t kPacketBatteryBytes = 6;
 constexpr size_t kPacketExtensionTlvHeaderLen = 2;
 // All TLVs of one packet together; bounded so a data frame never grows
 // beyond the ESP-NOW budget.
-constexpr size_t kPacketExtensionBudget = 128;
+constexpr size_t kPacketExtensionBudget = 224;
 constexpr size_t kEspNowDataFrameBudget = 3840;
 
 // Extension TLV types (spec/PROTOCOL.md 3.1).
 constexpr uint8_t kPacketExtAppEvent = 0x01;
 constexpr uint8_t kPacketExtRange = 0x02;
 constexpr uint8_t kPacketExtRangeCells = 0x03;
+constexpr uint8_t kPacketExtCellStatus = 0x04;
 constexpr uint8_t kAppEventFlagValue = 0x01;
 constexpr size_t kAppEventMaxApp = 15;
 constexpr size_t kAppEventMaxEvent = 23;
@@ -54,5 +55,12 @@ constexpr uint8_t kRangeFlagHdr = 0x02;
 constexpr uint8_t kRangeDecisionMask = 0x0C;
 constexpr uint8_t kRangeDecisionShift = 2;
 constexpr size_t kRangeCellsMaxLevels = 2;
+
+// The cell_status TLV (spec/PROTOCOL.md 3.1, adaptive readout).
+constexpr uint8_t kCellStatusFlagFrameInvalid = 0x01;
+constexpr uint8_t kCellStatusOk = 0;
+constexpr uint8_t kCellStatusUnder = 1;
+constexpr uint8_t kCellStatusOver = 2;
+constexpr uint8_t kCellStatusInvalid = 3;
 
 }  // namespace nhos

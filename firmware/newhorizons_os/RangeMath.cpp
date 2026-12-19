@@ -507,4 +507,128 @@ float LiveBShift::at(float vrefMv, const float* pointsMv, size_t count, bool* kn
   return 0.0f;
 }
 
+
+int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude) {
+  if (amplitude <= 0) {
+    return 0;
+  }
+  const uint32_t a = static_cast<uint32_t>(amplitude);
+  const uint32_t p = step % (4 * a);
+  if (p <= a) {
+    return static_cast<int8_t>(p);                         // 0 .. +A
+  }
+  if (p <= 3 * a) {
+    return static_cast<int8_t>(static_cast<int32_t>(2 * a) - static_cast<int32_t>(p));  // +A-1 .. -A
+  }
+  return static_cast<int8_t>(static_cast<int32_t>(p) - static_cast<int32_t>(4 * a));    // -A+1 .. -1
+}
+
+float deditherMv(float vMv, float baseVrefMv, float actualVrefMv) {
+  if (!(actualVrefMv > 0.0f) || !(baseVrefMv > 0.0f)) {
+    return vMv;
+  }
+  return vMv * baseVrefMv / actualVrefMv;
+}
+
+float localSlopeSignalMv(float signalMv, float k) {
+  if (!(k >= kSlopeMin && k <= kSlopeMax)) {
+    return signalMv;
+  }
+  const float a = signalMv < 0.0f ? -signalMv : signalMv;
+  if (a >= kSlopeBlendHiMv) {
+    return signalMv;
+  }
+  const float w = a <= kSlopeBlendLoMv ? 1.0f : (kSlopeBlendHiMv - a) / (kSlopeBlendHiMv - kSlopeBlendLoMv);
+  return w * (signalMv / k) + (1.0f - w) * signalMv;
+}
+
+float calTableSlope(float vrefMv, const float* pointsMv, const float* offMv, size_t count) {
+  if (pointsMv == nullptr || offMv == nullptr || count < 2) {
+    return 1.0f;
+  }
+  float sum = 0.0f;
+  int segs = 0;
+  for (size_t i = 0; i + 1 < count; ++i) {
+    const float lo = pointsMv[i];
+    const float hi = pointsMv[i + 1];
+    const bool in = vrefMv >= lo - kLiveBGearTolMv && vrefMv <= hi + kLiveBGearTolMv;
+    const bool edge = (i == 0 && vrefMv < lo) || (i + 2 == count && vrefMv > hi);
+    if ((in || edge) && hi > lo) {
+      sum += (offMv[i + 1] - offMv[i]) / (hi - lo);
+      ++segs;
+    }
+  }
+  // Inside one segment only that one counts; at a point (within the
+  // tolerance of both), the mean of the two.
+  return segs > 0 ? sum / static_cast<float>(segs) : 1.0f;
+}
+
+void BaselineFit::reset() {
+  sw = sx = sy = sxx = sxy = 0.0f;
+  n = 0;
+  lastMs = 0;
+}
+
+void BaselineFit::add(float x, float yRel, uint32_t nowMs) {
+  const float lambda = 1.0f - 1.0f / kFitWindow;
+  sw = lambda * sw + 1.0f;
+  sx = lambda * sx + x;
+  sy = lambda * sy + yRel;
+  sxx = lambda * sxx + x * x;
+  sxy = lambda * sxy + x * yRel;
+  if (n < 0xFFFF) {
+    ++n;
+  }
+  lastMs = nowMs;
+}
+
+bool BaselineFit::slope(float& k) const {
+  if (!filled() || !(sw > 0.0f)) {
+    return false;
+  }
+  const float mx = sx / sw;
+  const float vx = sxx / sw - mx * mx;
+  if (!(vx >= kFitMinSpreadMv * kFitMinSpreadMv)) {
+    return false;
+  }
+  const float cxy = sxy / sw - mx * (sy / sw);
+  const float s = cxy / vx;
+  if (!(s >= kSlopeMin && s <= kSlopeMax)) {
+    return false;
+  }
+  k = s;
+  return true;
+}
+
+bool BaselineFit::intercept(float& b0Rel) const {
+  if (!filled() || !(sw > 0.0f)) {
+    return false;
+  }
+  const float my = sy / sw;
+  float k = 0.0f;
+  // With a slope: the line at x = 0; without (no spread yet): the mean.
+  b0Rel = slope(k) ? my - k * (sx / sw) : my;
+  return true;
+}
+
+size_t encodeCellStatusTlv(uint8_t flags, const uint8_t* codes, size_t cells, uint8_t* out, size_t capacity) {
+  const size_t codeBytes = (cells + 3) / 4;
+  const size_t len = 1 + codeBytes;
+  const size_t total = kPacketExtensionTlvHeaderLen + len;
+  if (out == nullptr || codes == nullptr || len > 255 || capacity < total) {
+    return 0;
+  }
+  out[0] = kPacketExtCellStatus;
+  out[1] = static_cast<uint8_t>(len);
+  out[2] = flags;
+  for (size_t i = 0; i < codeBytes; ++i) {
+    out[3 + i] = codes[i];
+  }
+  // The last byte's unused bits are 0.
+  if (cells % 4 != 0) {
+    out[3 + codeBytes - 1] = static_cast<uint8_t>(out[3 + codeBytes - 1] & ((1u << (2 * (cells % 4))) - 1u));
+  }
+  return total;
+}
+
 }  // namespace nhos

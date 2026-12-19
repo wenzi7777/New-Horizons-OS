@@ -101,7 +101,8 @@ float AutoRangePolicy::predictMv(size_t row, size_t g, float gUs, size_t fromGea
   const float* on = table_.on[row];
   const float span = on[g] - off[g];
   if (config_.tablePredict || fromGear >= table_.points) {
-    return off[g] + gUs * span / kCalUs;
+    const float live = table_.shift != nullptr ? table_.shift[row][g] : 0.0f;
+    return off[g] + live + gUs * span / kCalUs;
   }
   // Ablation: the reading at the gear it was taken, scaled by the Vref ratio.
   const float atFrom = off[fromGear] + gUs * (on[fromGear] - off[fromGear]) / kCalUs;

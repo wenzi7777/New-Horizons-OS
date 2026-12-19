@@ -72,5 +72,25 @@ int32_t rawToMv(Unit unit, uint32_t calDigi, int raw) {
   return static_cast<int32_t>(v) - error;
 }
 
+float rawToMvFine(Unit unit, uint32_t calDigi, int raw) {
+  if (calDigi == 0 || raw <= 0) {
+    return 0.0f;
+  }
+  if (raw > kMaxRaw) {
+    raw = kMaxRaw;
+  }
+  const double v = static_cast<double>(raw) * static_cast<double>(kCalVoltageMv) / static_cast<double>(calDigi);
+  const Term* terms = unit == Unit::Adc1 ? kAdc1Atten3 : kAdc2Atten3;
+  double error = 0.0;
+  double variable = 1.0;
+  for (int i = 0; i < kTermCount; ++i) {
+    if (i > 0) {
+      variable *= v;
+    }
+    error += variable * static_cast<double>(terms[i].coeff) / static_cast<double>(terms[i].divisor) * terms[i].sign;
+  }
+  return static_cast<float>(v - error);
+}
+
 }  // namespace adc_curve
 }  // namespace nhos

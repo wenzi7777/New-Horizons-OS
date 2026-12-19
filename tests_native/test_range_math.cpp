@@ -534,6 +534,112 @@ void testLiveB() {
   assert(near(lb.at(2000.0f, pts, 3), 1.0f, 0.1f));
 }
 
+void testAdaptiveReadout() {
+  // Dither: a triangle 0 -> +10 -> -10 -> 0, one code a step, period 40, mean 0.
+  int sum = 0;
+  for (uint32_t i = 0; i < 40; ++i) {
+    const int o = ditherOffsetCodes(i);
+    const int next = ditherOffsetCodes(i + 1);
+    assert(o >= -kDitherAmplitudeCodes && o <= kDitherAmplitudeCodes);
+    assert(next - o == 1 || o - next == 1);
+    sum += o;
+  }
+  assert(sum == 0);
+  assert(ditherOffsetCodes(0) == 0 && ditherOffsetCodes(10) == 10 && ditherOffsetCodes(30) == -10);
+  assert(ditherOffsetCodes(40) == 0 && ditherOffsetCodes(41) == 1);
+  assert(ditherOffsetCodes(5, 0) == 0);
+
+  // De-dithered: as if read at the base Vref.
+  assert(near(deditherMv(2016.0f, 1000.0f, 1008.0f), 2000.0f, 1e-3f));
+  assert(deditherMv(5.0f, 1000.0f, 0.0f) == 5.0f);
+
+  // Local slope: divided by k below 16 mV, blended to 64, untouched above.
+  assert(near(localSlopeSignalMv(10.0f, 1.25f), 8.0f, 1e-5f));
+  assert(near(localSlopeSignalMv(40.0f, 1.25f), 0.5f * 32.0f + 0.5f * 40.0f, 1e-4f));
+  assert(localSlopeSignalMv(100.0f, 1.25f) == 100.0f);
+  assert(near(localSlopeSignalMv(-10.0f, 1.25f), -8.0f, 1e-5f));
+  assert(localSlopeSignalMv(10.0f, 2.0f) == 10.0f);  // an implausible k is not used
+
+  // The table's B slope: inside a segment that segment's, at a point the mean.
+  const float pts[3] = {330.0f, 700.0f, 2000.0f};
+  const float off[3] = {300.0f, 700.0f, 2000.0f};
+  assert(near(calTableSlope(500.0f, pts, off, 3), 400.0f / 370.0f, 1e-4f));
+  assert(near(calTableSlope(700.0f, pts, off, 3), 0.5f * (400.0f / 370.0f + 1.0f), 1e-4f));
+  assert(near(calTableSlope(1500.0f, pts, off, 3), 1.0f, 1e-5f));
+  assert(near(calTableSlope(2005.0f, pts, off, 3), 1.0f, 1e-5f));
+
+  // The fit: B = 1.5 + 1.17 x over the tracker's offsets (7 codes a visit).
+  BaselineFit f;
+  f.reset();
+  float b0 = 0.0f, k = 0.0f;
+  assert(!f.intercept(b0) && !f.slope(k) && f.ageMs(100) == 0xFFFFFFFFUL);
+  for (uint32_t i = 0; i < 15; ++i) {
+    const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + i);
+  }
+  assert(!f.filled() && !f.intercept(b0));
+  for (uint32_t i = 15; i < 200; ++i) {
+    const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + i);
+  }
+  assert(f.filled() && f.slope(k) && near(k, 1.17f, 0.02f));
+  assert(f.intercept(b0) && near(b0, 1.5f, 0.1f));
+  assert(f.ageMs(1199) == 0 && f.ageMs(1500) == 301 && f.ageMs(1100) == 0);  // never negative
+  // B moves by +2 mV: the fit follows within a few windows.
+  for (uint32_t i = 200; i < 600; ++i) {
+    const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+    f.add(x, 3.5f + 1.17f * x, 2000 + i);
+  }
+  assert(f.intercept(b0) && near(b0, 3.5f, 0.05f));
+  // No spread (dither off and one offset): no slope; the intercept is the mean.
+  BaselineFit g;
+  g.reset();
+  for (int i = 0; i < 40; ++i) g.add(0.0f, 2.0f, 10);
+  assert(!g.slope(k) && g.intercept(b0) && near(b0, 2.0f, 1e-4f));
+
+  // End to end on a model ADC: whole-mV readings (floor) with a local slope
+  // of 1.17 over a few mV; a 3.30 mV signal above B = 1000.37 mV.
+  const float u0 = 1000.0f, kTrue = 1.17f;
+  auto adc = [&](float u) { return std::floor(u0 + kTrue * (u - u0)); };
+  const float bTrue = 1000.37f, sig = 3.30f;
+  // Fixed Vref: every frame reads the same codes, so averaging does not help.
+  const float fixedErr = (adc(bTrue + sig) - adc(bTrue)) - sig;
+  // Dithered: B and the cell move together by the offset; the tracker's fit
+  // gives B at each offset; the mean signal divided by k is the signal.
+  BaselineFit t;
+  t.reset();
+  for (uint32_t i = 0; i < 400; ++i) {
+    const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+    t.add(x, adc(bTrue + x) - bTrue, 0);
+  }
+  float tk = 0.0f, tb = 0.0f;
+  assert(t.slope(tk) && t.intercept(tb));
+  double acc = 0.0;
+  for (uint32_t i = 0; i < 40; ++i) {
+    const float x = ditherOffsetCodes(i) * kDacMvPerCode;
+    const float bPred = bTrue + tb + tk * x;
+    acc += localSlopeSignalMv(adc(bTrue + x + sig) - bPred, tk);
+  }
+  const float ditherErr = static_cast<float>(acc / 40.0) - sig;
+  assert(std::fabs(fixedErr) > 0.3f);
+  assert(std::fabs(ditherErr) < 0.15f);
+
+  // The cell_status TLV: flags, then 2 bits a cell, the last byte padded.
+  uint8_t codes[2] = {0xFF, 0xFF};
+  putCellStatus(codes, 0, CellStatus::Ok);
+  putCellStatus(codes, 1, CellStatus::Under);
+  putCellStatus(codes, 2, CellStatus::Over);
+  putCellStatus(codes, 3, CellStatus::Invalid);
+  putCellStatus(codes, 4, CellStatus::Under);
+  assert(getCellStatus(codes, 2) == CellStatus::Over && getCellStatus(codes, 4) == CellStatus::Under);
+  uint8_t out[16] = {0};
+  assert(encodeCellStatusTlv(kCellStatusFlagFrameInvalid, codes, 5, out, 4) == 0);  // does not fit
+  assert(encodeCellStatusTlv(kCellStatusFlagFrameInvalid, codes, 5, out, sizeof(out)) == 5);
+  assert(out[0] == kPacketExtCellStatus && out[1] == 3 && out[2] == kCellStatusFlagFrameInvalid);
+  assert(out[3] == (0 | (1 << 2) | (2 << 4) | (3 << 6)));
+  assert(out[4] == 1);  // cell 4 = under; the padding bits 0 although codes[1] had them set
+}
+
 int main() {
   testRfbFromCalibration();
   testConductance();
@@ -554,6 +660,7 @@ int main() {
   testLeakFromTable();
   testAdcLin();
   testLiveB();
+  testAdaptiveReadout();
   std::cout << "range math tests passed\n";
   return 0;
 }

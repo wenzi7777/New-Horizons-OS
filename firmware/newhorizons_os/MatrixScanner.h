@@ -117,6 +117,15 @@ class MatrixScanner {
   void setStreamRawAdc(bool enabled) { streamRawAdc_ = enabled; }
   bool scanDue() const;
   size_t scanIntoPacketPayload(uint8_t* out, size_t capacity, MatrixFrame& frame);
+  // Adaptive readout: one tracker slot in the idle time after a frame, when it
+  // fits before the next one (or, starving, within the fps floor). Call often;
+  // it does at most one slot a frame.
+  void serviceTracker();
+  // matrix_sample: per cell (column-major, as captured) the worst status any
+  // captured frame gave it (0 ok, 1 under, 2 over, 3 invalid), and whether
+  // the last capture had them (adaptive readout on).
+  const uint8_t* lastCaptureStatus() const { return captureStatus_; }
+  bool lastCaptureHasStatus() const { return captureHasStatus_; }
   bool streamBufferEnabled() const;
   // Calibration captures: the median of ~0.5 s block means over durationMs.
   // markSaturated (calibration only): in conductance, a sample whose measured
@@ -157,6 +166,7 @@ class MatrixScanner {
   };
 
   void loadAdcCalibration();
+  static float trackerRead(void* ctx, size_t row, int col, bool* ok);
   // ok (optional) is set false when the ADC read failed.
   float readCellMv(size_t rowIndex, uint16_t cellIndex, bool* ok = nullptr);
   // readCellMv() through the range compensator (when there is one).
@@ -221,6 +231,12 @@ class MatrixScanner {
   uint32_t lastPerfLogMs_ = 0;
   float captureTotalsScratch_[kMaxSensors] = {0};
   float captureSampleScratch_[kMaxSensors] = {0};
+  uint8_t captureStatus_[kMaxSensors] = {0};
+  bool captureHasStatus_ = false;
+  uint32_t captureSampleFrames_ = 0;
+  uint32_t lastScanStartUs_ = 0;
+  uint32_t trackerDoneSeq_ = 0;
+  uint32_t trackerSkipSeq_ = 0;
   FilterConfig filterConfig_;
   SensorFilterState filterStates_[kMaxSensors];
   Calibration* calibration_ = nullptr;

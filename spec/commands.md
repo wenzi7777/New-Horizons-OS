@@ -2,7 +2,7 @@
 
 # Device commands
 
-107 commands, in dispatch-table order. A device reports the same table at run time
+108 commands, in dispatch-table order. A device reports the same table at run time
 with the `commands` command (firmware v1.15.0+). See PROTOCOL.md for the request and
 reply envelope.
 
@@ -74,7 +74,8 @@ Flags:
 | `set_battery_profile` |  | Set the manual battery profile (capacity, max charge current). |
 | `set_vref` |  | Set the Vref DAC (mV, register only) and its operator ceiling (v2.0.F). |
 | `calibration_switch` |  | Switch the calibration network on or off (v2.0.F; opens again on reboot). |
-| `set_range` |  | Choose ADC mV, conductance (uS) or auto range (conductance), auto range's policy (auto_policy), GPIO45 leak compensation and ADC linearisation (v2.0.F). |
+| `set_range` |  | Choose ADC mV, conductance (uS) or auto range (conductance), auto range's policy (auto_policy), GPIO45 leak compensation and ADC linearisation (v2.0.F). (same handler as `set_readout`) |
+| `set_readout` |  | set_range under its new name, plus adaptive readout: background baseline tracker, Vref dither, local ADC slope, per-cell status (adaptive, dither, local_slope, fine_adc, max_age_ms, fps_floor, under_mv, diag_col; detail: the tracker's table) (v2.0.F). (same handler as `set_range`) |
 | `rfb_measure` |  | Calibrate the range modes: each row's Rfb and per-Vref table through the calibration network (v2.0.F). |
 | `matrix_sample` | heavy | The median of each cell over duration_ms, as the stream would carry it (range applied) or raw (v2.0.F). |
 | `vref_sweep` | heavy | Step Vref and record each step's Rfb and raw matrix, for checking whether a material is a pure resistance (v2.0.F). |

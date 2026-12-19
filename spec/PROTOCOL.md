@@ -185,7 +185,7 @@ Payload, in this order, each block present only when its flag is set:
 3. `imu`: 7 floats (ax, ay, az in g; gx, gy, gz in deg/s; the 7th reserved, 0);
 4. `mag`: 3 floats (mx, my, mz in µT);
 5. `battery`: status u8, fault u8, vbat mV u16, state of charge in 1/100 % u16;
-6. `extensions`: TLVs (type u8, length u8, value), at most 128 bytes in all;
+6. `extensions`: TLVs (type u8, length u8, value), at most 224 bytes in all (128 before v2.12.0);
 7. `hmac`: reserved. The flag and its 16-byte size are allocated, but no
    producer sets it and no receiver checks it yet.
 
@@ -204,6 +204,7 @@ not know, by its length.
 | `0x01` | `app_event` | firmware v1.16.0 |
 | `0x02` | `range` | firmware v2.2.0 (TIA-CTL v2.0.F) |
 | `0x03` | `range_cells` | firmware v2.11.0 (TIA-CTL v2.0.F) |
+| `0x04` | `cell_status` | firmware v2.12.0 (TIA-CTL v2.0.F, adaptive readout) |
 
 **`app_event`** — one app event (`app_events`), little-endian:
 
@@ -220,7 +221,7 @@ Apps run after a frame's packet has gone out, so an event rides a *later*
 packet than its frame: its own `frame_seq`, not the packet's, says when it
 happened, and a receiver takes that frame's time from its own record of the
 stream. Each packet carries every event raised since the previous one that
-fits the 128-byte budget (one always fits); the rest wait for the next.
+fits the 224-byte budget (one always fits); the rest wait for the next.
 A lost packet loses its events from the stream only: the device's ring (32
 entries) still holds them, and a receiver that sees a gap in `seq` fills it
 with `{"command":"app_events","since_seq":N}`. `app_events` replies carry
@@ -259,6 +260,25 @@ is a lower bound). A re-read cell's level and `raw_adc` value are from its
 re-read; its conductance needs no further correction. Every cell is still read
 once per frame at the frame's Vref first, so a frame's timing is unchanged up
 to the re-reads (about 1 ms per level plus the re-read columns).
+
+**`cell_status`** — the adaptive readout's verdict on each cell (firmware
+v2.12.0, `set_readout {"adaptive": true}`; design `docs/adaptive-readout.md`),
+only on a frame where some cell is not ok or the whole frame is invalid, after
+`range` / `range_cells`. Without it every cell of the frame is ok.
+
+| Field | Size | |
+|---|---|---|
+| flags | u8 | bit 0 `frame_invalid`: nothing in this frame is a measurement (every cell also reads `3`) |
+| codes | ⌈cells / 4⌉ bytes | 2 bits per cell, laid out as in `range_cells` |
+
+Codes: `0` ok; `1` under (below the resolution of the Vref it was read at, the
+value is still the measurement); `2` over (clipped even at the lowest level it
+was read at: the value is a lower bound); `3` invalid (no measurement: a row
+without a calibration table, a baseline older than `max_age_ms`, a failed ADC
+read; the value must not be used). Each frame is judged anew, so a cell
+recovers as soon as what made it invalid is gone. The extension budget is 224
+bytes from v2.12.0 so that `range`, `range_cells`, `cell_status` and one
+`app_event` of the largest size fit together.
 
 ## 4. Time
 

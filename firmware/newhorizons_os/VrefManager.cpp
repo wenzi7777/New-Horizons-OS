@@ -47,6 +47,7 @@ bool VrefManager::writeDac(uint16_t code, bool persist) {
     lastError_ = "dac_write_failed";
     return false;
   }
+  ++dacWrites_;
   return true;
 }
 
@@ -101,6 +102,7 @@ void VrefManager::begin(Storage& storage) {
     // 2. The register may hold anything (a soft reboot keeps it): safe value.
     if (writeDac(vrefMvToDacCode(kVrefSafeMv), false)) {
       vrefMv_ = kVrefSafeMv;
+      baseCode_ = vrefMvToDacCode(kVrefSafeMv);
     }
   } else {
     dacOk_ = false;
@@ -144,7 +146,8 @@ bool VrefManager::setVrefMv(uint32_t mv, const char*& error, bool strapOnly) {
     error = lastError_;
     return false;
   }
-  vrefMv_ = dacCodeToVrefMv(vrefMvToDacCode(static_cast<uint16_t>(mv)));
+  baseCode_ = vrefMvToDacCode(static_cast<uint16_t>(mv));
+  vrefMv_ = dacCodeToVrefMv(baseCode_);
   return true;
 }
 
@@ -157,7 +160,35 @@ bool VrefManager::writeTransientMv(uint16_t mv) {
 }
 
 bool VrefManager::restoreDac() {
-  return dacOk_ && writeDac(vrefMvToDacCode(vrefMv_), false);
+  return dacOk_ && writeDac(baseCode_, false);
+}
+
+bool VrefManager::writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv) {
+  // The frame's own Vref (baseMv = vrefMv()) or an HDR level / tracker gear,
+  // moved by the dither offset; never above what any Vref may be now.
+  const uint16_t base = baseMv == vrefMv_ ? baseCode_ : vrefMvToDacCode(baseMv);
+  int code = static_cast<int>(base) + offsetCodes;
+  const int top = static_cast<int>(vrefMvToDacCode(ceilingMv()));
+  const int bottom = static_cast<int>(vrefMvToDacCode(kVrefMinMv));
+  if (code > top) {
+    code = top;
+  }
+  if (code < bottom) {
+    code = bottom;
+  }
+  if (!dacOk_ || code < 0 || code > static_cast<int>(kDacMaxCode)) {
+    return false;
+  }
+  if (!writeDac(static_cast<uint16_t>(code), false)) {
+    return false;
+  }
+  actualMv = static_cast<float>(code) * (static_cast<float>(kDacSupplyMv) / 4096.0f);
+  return true;
+}
+
+float VrefManager::codeMv(uint16_t mv) const {
+  const uint16_t code = mv == vrefMv_ ? baseCode_ : vrefMvToDacCode(mv);
+  return static_cast<float>(code) * (static_cast<float>(kDacSupplyMv) / 4096.0f);
 }
 
 bool VrefManager::setCalibration(bool on, const char*& error) {
@@ -203,6 +234,7 @@ void VrefManager::clampRunningVref() {
     const uint16_t code = vrefMvToDacCode(ceiling);
     if (writeDac(code, false)) {
       vrefMv_ = dacCodeToVrefMv(code);
+      baseCode_ = code;
     }
   }
 }
@@ -211,6 +243,7 @@ void VrefManager::restoreSafeState() {
   if (dacOk_ && vrefMv_ != kVrefSafeMv) {
     if (writeDac(vrefMvToDacCode(kVrefSafeMv), false)) {
       vrefMv_ = kVrefSafeMv;
+      baseCode_ = vrefMvToDacCode(kVrefSafeMv);
     }
   }
   if (pcaOk_ && calibrationOn_) {
@@ -273,6 +306,8 @@ bool VrefManager::setVrefMv(uint32_t, const char*& error, bool) {
 }
 bool VrefManager::writeTransientMv(uint16_t) { return false; }
 bool VrefManager::restoreDac() { return false; }
+bool VrefManager::writeOffsetCodes(uint16_t, int, float&) { return false; }
+float VrefManager::codeMv(uint16_t mv) const { return static_cast<float>(mv); }
 bool VrefManager::setCalibration(bool, const char*& error) {
   error = "calibration_switch_unsupported";
   return false;

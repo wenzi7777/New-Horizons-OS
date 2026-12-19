@@ -41,5 +41,11 @@ uint32_t firstStepMv(uint32_t calDigi, int raw);
 // kMaxRaw is clamped to it (a 12-bit read never returns more).
 int32_t rawToMv(Unit unit, uint32_t calDigi, int raw);
 
+// The same curve evaluated without IDF's integer steps (adaptive readout,
+// fine_adc): rawToMv floors the first step (~0.85 mV a code) to whole mV, so
+// neighbouring codes merge or skip; this keeps the fraction. Up to ~1 mV
+// above rawToMv, the difference changing slowly with the code.
+float rawToMvFine(Unit unit, uint32_t calDigi, int raw);
+
 }  // namespace adc_curve
 }  // namespace nhos

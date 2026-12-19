@@ -58,6 +58,15 @@ class VrefManager {
   // frame's own Vref throughout; the caller waits kVrefSettleUs after each write.
   bool writeTransientMv(uint16_t mv);
   bool restoreDac();
+  // Adaptive readout (RangeCompensator): the DAC at baseMv's code plus
+  // offsetCodes (the dither), clamped to [kVrefMinMv, ceilingMv()]. actualMv:
+  // the Vref that code gives, unrounded. vrefMv() stays the frame's own Vref.
+  bool writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv);
+  // The unrounded Vref of mv's DAC code (vrefMv() itself: the code written for it).
+  float codeMv(uint16_t mv) const;
+  // DAC writes since boot: a change tells the adaptive readout someone else
+  // (set_vref, auto range, rfb_measure) moved the DAC after it did.
+  uint32_t dacWrites() const { return dacWrites_; }
 
   String statusJson() const;
   static String i2cScanJson();
@@ -76,6 +85,8 @@ class VrefManager {
   bool eepromVerified_ = false;
   bool calibrationOn_ = false;
   uint16_t vrefMv_ = kVrefSafeMv;
+  uint16_t baseCode_ = vrefMvToDacCode(kVrefSafeMv);
+  uint32_t dacWrites_ = 0;
   uint16_t limitMv_ = kVrefDefaultLimitMv;
   uint16_t strapCeilingMv_ = kVrefStrapSafeMv;
   const char* strapState_ = "unverified";
