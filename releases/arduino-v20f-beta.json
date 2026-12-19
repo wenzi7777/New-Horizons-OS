@@ -1,11 +1,11 @@
 {
-  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/notes/v2.11.2.md",
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/notes/v2.12.0-beta.1.md",
   "firmware": {
-    "sha256": "0d8fe1ac1c2a0fcba07988e217fa2bce815bf546d0bc43bbef1c9f1cca2bfdde",
-    "size": 1763584,
-    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-v20f-v2.11.2.bin"
+    "sha256": "e36c012b83ecb10f1b0a262783c633d58ae9de870f4179c6116fb3a9cb57dc3a",
+    "size": 1766592,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/artifacts/newhorizons-os-v20f-v2.12.0-beta.1.bin"
   },
-  "latest": "v2.11.2",
+  "latest": "v2.12.0-beta.1",
   "model": "VD-CTL/R v2.0.F 2026.10",
   "product": "NHOS Arduino",
   "protocol": "NHO/Arduino/1",
@@ -21,25 +21,25 @@
         "offset": 0,
         "sha256": "883bb1e4765f12902e56b4bb901d0504df2ea2396bba8d79a7b29ae87d4b3658",
         "size": 19968,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-v20f-v2.11.2.bootloader.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/artifacts/newhorizons-os-v20f-v2.12.0-beta.1.bootloader.bin"
       },
       {
         "offset": 32768,
         "sha256": "1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c",
         "size": 3072,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-v20f-v2.11.2.partitions.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/artifacts/newhorizons-os-v20f-v2.12.0-beta.1.partitions.bin"
       },
       {
         "offset": 57344,
         "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
         "size": 8192,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-v20f-v2.11.2.boot_app0.bin"
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/artifacts/newhorizons-os-v20f-v2.12.0-beta.1.boot_app0.bin"
       },
       {
         "offset": 65536,
-        "sha256": "0d8fe1ac1c2a0fcba07988e217fa2bce815bf546d0bc43bbef1c9f1cca2bfdde",
-        "size": 1763584,
-        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.11.2/releases/artifacts/newhorizons-os-v20f-v2.11.2.bin"
+        "sha256": "e36c012b83ecb10f1b0a262783c633d58ae9de870f4179c6116fb3a9cb57dc3a",
+        "size": 1766592,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.0-beta.1/releases/artifacts/newhorizons-os-v20f-v2.12.0-beta.1.bin"
       }
     ]
   }

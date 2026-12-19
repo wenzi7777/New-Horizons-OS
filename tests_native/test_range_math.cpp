@@ -494,6 +494,46 @@ void testAdcLin() {
   assert(adcLinFromTable(v, ab, sat, 9, p));
 }
 
+void testLiveB() {
+  // Table: B = Vref - 10, C = B + 200 at 330, 700, 2000 mV.
+  const float pts[3] = {330.0f, 700.0f, 2000.0f};
+  const float off[3] = {320.0f, 690.0f, 1990.0f};
+  const float on[3] = {520.0f, 890.0f, 2190.0f};
+  // A cell 4 mV above B at 2000 mV: 4/200 x 100 uS = 2 uS. With B drifted +3 mV it is 1/200 -> 0.5 uS.
+  assert(near(conductanceFromTableUs(1994.0f, 2000.0f, pts, off, on, 3), 2.0f, 1e-4f));
+  assert(near(conductanceFromTableUs(1994.0f, 2000.0f, pts, off, on, 3, 3.0f), 0.5f, 1e-4f));
+  // Below the shifted B: 0, never negative.
+  assert(conductanceFromTableUs(1992.0f, 2000.0f, pts, off, on, 3, 3.0f) == 0.0f);
+  // Leak against the shifted B too.
+  assert(leakFromTableMv(1993.5f, 2000.0f, pts, off, on, 3, kLeakResistorOhm, 3.0f) == 0.0f);  // inside the deadband
+
+  LiveBShift lb;
+  lb.reset();
+  bool known = true;
+  assert(lb.at(2000.0f, pts, 3, &known) == 0.0f && !known);
+  // Off-grid Vref: not kept.
+  assert(!lb.update(1500.0f, 1500.0f, pts, off, 3));
+  // Plain mean over the first frames.
+  assert(lb.update(1992.0f, 2000.0f, pts, off, 3));   // +2
+  assert(lb.update(1994.0f, 2001.0f, pts, off, 3));   // +4, within the gear tolerance
+  assert(near(lb.at(2000.0f, pts, 3, &known), 3.0f, 1e-5f) && known);
+  // Another gear stays unknown; between a known and an unknown point: 0.
+  assert(lb.at(700.0f, pts, 3, &known) == 0.0f && !known);
+  assert(lb.at(1500.0f, pts, 3, &known) == 0.0f && !known);
+  // Both neighbours known: interpolated.
+  lb.update(691.0f, 700.0f, pts, off, 3);  // +1
+  assert(near(lb.at(1350.0f, pts, 3, &known), 2.0f, 1e-4f) && known);
+  // After the window the mean is exponential: a step of +10 mV moves it by 1/32 per frame.
+  for (int i = 0; i < 200; ++i) lb.update(1993.0f, 2000.0f, pts, off, 3);  // +3
+  assert(near(lb.at(2000.0f, pts, 3), 3.0f, 1e-3f));
+  lb.update(2003.0f, 2000.0f, pts, off, 3);  // +13
+  assert(near(lb.at(2000.0f, pts, 3), 3.0f + 10.0f / kLiveBWindow, 1e-3f));
+  // Noise of +-2 mV around +1 averages out.
+  lb.reset();
+  for (int i = 0; i < 400; ++i) lb.update(1991.0f + ((i & 1) ? 2.0f : -2.0f), 2000.0f, pts, off, 3);
+  assert(near(lb.at(2000.0f, pts, 3), 1.0f, 0.1f));
+}
+
 int main() {
   testRfbFromCalibration();
   testConductance();
@@ -513,6 +553,7 @@ int main() {
   testAutoRangeSoftFloor();
   testLeakFromTable();
   testAdcLin();
+  testLiveB();
   std::cout << "range math tests passed\n";
   return 0;
 }

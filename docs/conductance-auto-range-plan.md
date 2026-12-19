@@ -169,3 +169,11 @@ v2.6 的每 Vref 校正表把電導算成 G = (Vout − B) / (C − B) × 100 µ
 ## 發布順序
 
 依照 `wire.json` 的慣例：韌體先發布，接著 Desktop、Studio / Pocket / headless。每個階段都需要在 v2.0.F 實機驗證後再推到 stable。
+
+## 即時 B(v2.12.0,`set_range {"live_b": true}`)
+
+- 動機:自動量程論文 E1(2026-12-20)發現，校正表的 B 在建表後漂移 ±1–4 mV(1000–2000 mV 檔最明顯),高阻在高 Vref 的訊號只有幾 mV,誤差變成幾十 %;H1c 的不確定度預算沒有這一項(`tactile-shear-experiment/recordings/paper_autorange/results_posthoc_bdrift.md`)。
+- 做法:每幀在掃描各欄前 `setAllColsInactive()`、讀每列一次(沒有欄驅動 = 沒有電流 = B)。`RangeMath` 的 `LiveBShift` 逐列、逐表點記「讀值 − 表的 B」的平均(前 32 幀簡單平均，之後指數平均，視窗 32),`conductanceFromTableUs` / `leakFromTableMv` 的 `bShiftMv` 扣掉;C − B 不動(B、C 同步偏移)。HDR 每個重讀檔位也讀一次。off-grid Vref 不更新，查詢時取兩側已知點內插。
+- `matrix_sample` 也做(它暫停掃描、自己取幀),並回報 `frames` 與 `live_b`。
+- 代價:每幀多一欄的讀取時間。預設關，NVS `rng_liveb`;換表、切 adc_lin、切 live_b 都重置。
+

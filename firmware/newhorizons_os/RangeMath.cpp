@@ -58,12 +58,12 @@ bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const f
 }
 
 float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, const float* offMv,
-                             const float* onMv, size_t count) {
+                             const float* onMv, size_t count, float bShiftMv) {
   float b = 0.0f, c = 0.0f;
   if (!calTableAt(vrefMv, pointsMv, offMv, onMv, count, b, c)) {
     return 0.0f;
   }
-  const float signal = voutMv - b;
+  const float signal = voutMv - (b + bShiftMv);
   if (!(signal > 0.0f)) {
     return 0.0f;
   }
@@ -71,12 +71,12 @@ float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, 
 }
 
 float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const float* offMv, const float* onMv,
-                      size_t count, float leakOhm) {
+                      size_t count, float leakOhm, float bShiftMv) {
   float b = 0.0f, c = 0.0f;
   if (!(leakOhm > 0.0f) || !calTableAt(vrefMv, pointsMv, offMv, onMv, count, b, c)) {
     return 0.0f;
   }
-  const float signal = v13Mv - b;
+  const float signal = v13Mv - (b + bShiftMv);
   if (!(signal > kLeakDeadbandMv)) {
     return 0.0f;
   }
@@ -448,6 +448,63 @@ size_t encodeRangeCellsTlv(const uint16_t* levelMv, size_t levels, const uint8_t
     out[o++] = codes[i];
   }
   return total;
+}
+
+
+void LiveBShift::reset() {
+  for (size_t i = 0; i < kCalTableMaxPoints; ++i) {
+    shiftMv[i] = 0.0f;
+    n[i] = 0;
+  }
+}
+
+bool LiveBShift::update(float idleMv, float vrefMv, const float* pointsMv, const float* offMv, size_t count) {
+  if (pointsMv == nullptr || offMv == nullptr || count == 0 || count > kCalTableMaxPoints) {
+    return false;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (std::fabs(pointsMv[i] - vrefMv) <= kLiveBGearTolMv) {
+      const float d = idleMv - offMv[i];
+      if (n[i] < kLiveBWindow) {
+        ++n[i];
+        shiftMv[i] += (d - shiftMv[i]) / static_cast<float>(n[i]);
+      } else {
+        shiftMv[i] += (d - shiftMv[i]) / static_cast<float>(kLiveBWindow);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+float LiveBShift::at(float vrefMv, const float* pointsMv, size_t count, bool* known) const {
+  if (known != nullptr) {
+    *known = false;
+  }
+  if (pointsMv == nullptr || count == 0 || count > kCalTableMaxPoints) {
+    return 0.0f;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (std::fabs(pointsMv[i] - vrefMv) <= kLiveBGearTolMv) {
+      if (n[i] == 0) {
+        return 0.0f;
+      }
+      if (known != nullptr) {
+        *known = true;
+      }
+      return shiftMv[i];
+    }
+  }
+  for (size_t i = 0; i + 1 < count; ++i) {
+    if (pointsMv[i] < vrefMv && vrefMv < pointsMv[i + 1] && n[i] > 0 && n[i + 1] > 0) {
+      const float t = (vrefMv - pointsMv[i]) / (pointsMv[i + 1] - pointsMv[i]);
+      if (known != nullptr) {
+        *known = true;
+      }
+      return shiftMv[i] + (shiftMv[i + 1] - shiftMv[i]) * t;
+    }
+  }
+  return 0.0f;
 }
 
 }  // namespace nhos

@@ -70,8 +70,11 @@ static constexpr size_t kCalOnExtrapMinPoints = 3;
 static constexpr size_t kCalOnExtrapFitPoints = 4;
 bool extrapolateCalOn(const float* pointsMv, float* onMv, size_t count, uint16_t& extrapMask);
 static constexpr float kCalTableMinSpanMv = 5.0f;
+// bShiftMv (live B, v2.12): how far the row's idle reading has moved from the
+// table's B since rfb_measure. B and C move together (an offset of the op-amp,
+// the DAC or the ADC), so the shift comes off the reading and C - B stays.
 float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, const float* offMv,
-                             const float* onMv, size_t count);
+                             const float* onMv, size_t count, float bShiftMv = 0.0f);
 // leakMv() in the table's terms: column 13's reading v13Mv against B, not
 // against Vref + one offset. That offset is a mean over Vref; where the row's
 // real idle reading sits a few mV above it (A6DC row 2 at 330-450 mV) the old
@@ -80,7 +83,7 @@ float conductanceFromTableUs(float voutMv, float vrefMv, const float* pointsMv, 
 // Readings within kLeakDeadbandMv of B are noise, not a sensor.
 static constexpr float kLeakDeadbandMv = 1.0f;
 float leakFromTableMv(float v13Mv, float vrefMv, const float* pointsMv, const float* offMv, const float* onMv,
-                      size_t count, float leakOhm = kLeakResistorOhm);
+                      size_t count, float leakOhm = kLeakResistorOhm, float bShiftMv = 0.0f);
 // ADC linearisation from the same table (v2.6.2). The ESP32-S3's calibrated mV
 // (IDF curve fitting) is off by a fixed ripple of about +-5-10 mV over
 // 0.1-2.1 V -- the same shape on every row and both boards measured
@@ -286,5 +289,30 @@ size_t encodeRangeCellsTlv(const uint16_t* levelMv, size_t levels, const uint8_t
 // rail there is extrapolated (extrapolateCalOn), so the largest Rfb no longer
 // sets the top (v2.9).
 float calTableTopMv(float strapCeilingMv);
+
+// Live B (v2.12, set_range live_b). The table's B (the row's idle reading at
+// each Vref) is measured once, by rfb_measure; it then drifts by a few mV over
+// hours and days (op-amp offset, DAC, ADC; 2026-12-20, E1 of the auto-range
+// paper: +-1-4 mV at 1000-2000 mV), and against a high-resistance cell's few-mV
+// signal that is tens of percent. With live B the scanner reads every row once
+// per frame with no column driven (no column driven = no current = B) and this
+// keeps, per table point, a running mean of that reading minus the table's B:
+// the shift conductanceFromTableUs takes off. The mean is over kLiveBWindow
+// frames (a plain mean until then, an exponential one after), so the frame's
+// noise is not added to every cell.
+static constexpr uint16_t kLiveBWindow = 32;
+static constexpr float kLiveBGearTolMv = 2.0f;
+struct LiveBShift {
+  float shiftMv[kCalTableMaxPoints];
+  uint16_t n[kCalTableMaxPoints];
+  void reset();
+  // idleMv: the row's idle reading at vrefMv, in the table's terms (linearised
+  // when the table is). Updates the table point within kLiveBGearTolMv of
+  // vrefMv; false when there is none (an off-grid Vref).
+  bool update(float idleMv, float vrefMv, const float* pointsMv, const float* offMv, size_t count);
+  // The shift at vrefMv: the point's own when it has one, else between the
+  // known points either side, else 0 (known false).
+  float at(float vrefMv, const float* pointsMv, size_t count, bool* known = nullptr) const;
+};
 
 }  // namespace nhos

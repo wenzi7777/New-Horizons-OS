@@ -6,7 +6,7 @@
 #include "PacketWire.h"
 
 #ifndef NHOS_FIRMWARE_VERSION
-#define NHOS_FIRMWARE_VERSION "v2.11.2"
+#define NHOS_FIRMWARE_VERSION "v2.12.0-beta.1"
 #endif
 
 namespace nhos {

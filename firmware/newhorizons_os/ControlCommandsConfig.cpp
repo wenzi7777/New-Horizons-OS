@@ -1023,6 +1023,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
   if (request.indexOf("\"adc_lin\"") >= 0) {
     range_->setAdcLinearization(extractBool(request, "adc_lin", range_->adcLinearization()));
   }
+  // Live B (v2.12): read each row's B every frame and correct the table's drift; off by default.
+  if (request.indexOf("\"live_b\"") >= 0) {
+    range_->setLiveB(extractBool(request, "live_b", range_->liveB()));
+  }
   // Auto range's policy (docs/auto-range-v2-hdr.md): set_range {"auto_policy":
   // {"rule":"v2"|"legacy", "predict":"table"|"proportional", "target_mv",
   // "settle_target_mv", "early_drop_mv" (0 = off), "hold_ms", "max_raise_gears",
@@ -1586,7 +1590,11 @@ String ControlServer::cmdMatrixSample(const CommandContext& ctx) {
   data.reserve(64 + points * 7);
   data = "{\"rows\":" + String(static_cast<unsigned>(rows)) + ",\"cols\":" + String(static_cast<unsigned>(cols));
   data += ",\"raw\":" + String(raw ? "true" : "false");
+  // Frames averaged (the capture's sample rate: duration_ms / frames), and
+  // whether live B corrected them (v2.12).
+  data += ",\"frames\":" + String(static_cast<unsigned long>(scanner_->lastCaptureFrames()));
   const bool conductance = !raw && range_ != nullptr && range_->conductance();
+  data += ",\"live_b\":" + String(conductance && range_->wantsLiveB() ? "true" : "false");
   data += String(",\"unit\":\"") + (conductance ? "uS" : "mV") + "\",\"matrix\":[";
   // captureAllBlockMedians is column-major; the reply is row-major.
   for (size_t r = 0; r < rows; ++r) {

@@ -91,6 +91,24 @@ float MatrixScanner::readCompensatedMv(size_t rowIndex, size_t colIndex, uint16_
   return range_->process(rowIndex, colIndex, cols_[colIndex], raw);
 }
 
+void MatrixScanner::readLiveB(float vrefMv) {
+  // Live B (RangeCompensator::wantsLiveB): every row once with no column
+  // driven -- no current, so the row reads its B -- before the columns. A
+  // failed read (ADC2 lost to Wi-Fi) is skipped; the running mean keeps going.
+  if (!range_ || !range_->wantsLiveB()) {
+    return;
+  }
+  setAllColsInactive();
+  delayMicroseconds(settleUs_);
+  for (size_t r = 0; r < rowCount_; ++r) {
+    bool good = true;
+    const float mv = readCellMv(r, kMaxSensors, &good);
+    if (good) {
+      range_->updateLiveB(r, mv, vrefMv);
+    }
+  }
+}
+
 bool MatrixScanner::readIdleRows(float* outMv, bool* rowOk, size_t rows, uint8_t samples) {
   if (!outMv || !rowOk || rows == 0 || rows > rowCount_ || samples == 0) {
     return false;
@@ -435,6 +453,7 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   if (range_) {
     range_->waitVrefSettled();
     range_->beginFrame(rowCount_, colCount_);
+    readLiveB(range_->vrefMv());
   }
   // 1. Read every cell: frame.values holds the compensated reading (before the
   //    filter), frame.rawValues the ADC reading.
@@ -455,6 +474,7 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   //    a lower Vref (RangeCompensator hdrBeginLevel; up to two levels).
   if (range_) {
     for (uint8_t level = 1; range_->hdrBeginLevel(level); ++level) {
+      readLiveB(range_->hdrVrefMv());
       const uint32_t colMask = range_->hdrColumns();
       for (size_t c = 0; c < colCount_; ++c) {
         if ((colMask & (1UL << c)) == 0) {
@@ -581,6 +601,7 @@ bool MatrixScanner::captureAllBlockMedians(float* outValues, size_t count, uint3
   if (!blockMeans) {
     return false;
   }
+  lastCaptureFrames_ = 0;
   for (uint32_t b = 0; b < blocks; ++b) {
     for (size_t i = 0; i < totalPoints; ++i) {
       captureTotalsScratch_[i] = 0;
@@ -597,6 +618,7 @@ bool MatrixScanner::captureAllBlockMedians(float* outValues, size_t count, uint3
       ++samples;
       watchdogFeed();  // same unbounded durationMs as captureCellBlockMedian()
     } while ((millis() - startedMs) < blockMs);
+    lastCaptureFrames_ += samples;
     for (size_t i = 0; i < totalPoints; ++i) {
       blockMeans[b * totalPoints + i] = captureTotalsScratch_[i] / static_cast<float>(samples);
     }
@@ -700,6 +722,9 @@ bool MatrixScanner::sampleRawFrame(float* outValues, size_t count, bool markSatu
   const size_t totalPoints = rowCount_ * colCount_;
   if (!outValues || count < totalPoints || totalPoints == 0) {
     return false;
+  }
+  if (range_) {
+    readLiveB(range_->vrefMv());
   }
   size_t index = 0;
   for (size_t c = 0; c < colCount_; ++c) {

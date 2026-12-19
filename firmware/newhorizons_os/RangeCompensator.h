@@ -48,6 +48,18 @@ class RangeCompensator {
   // persisted; off only for comparison.
   bool adcLinearization() const { return adcLinOn_; }
   bool setAdcLinearization(bool on);
+  // Live B (v2.12, RangeMath LiveBShift): each frame reads every row once with
+  // no column driven and takes the drift of B since rfb_measure off the
+  // conductance. Off by default, persisted. wantsLiveB(): the scanner should
+  // read the idle rows (live B on, a conductance mode, a table).
+  bool liveB() const { return liveBOn_; }
+  bool setLiveB(bool on);
+  bool wantsLiveB() const { return enabled_ && liveBOn_ && !bypass_ && mode_ != RangeMode::Raw && calibrated(); }
+  // A row's idle reading (ADC mV as read) at vrefMv: the frame's Vref, or a re-read level's.
+  void updateLiveB(size_t row, float idleMv, float vrefMv);
+  // The shift in use for a row at vrefMv (0 when none yet).
+  float liveBShiftMv(size_t row, float vrefMv, bool* known = nullptr) const;
+  float hdrVrefMv() const { return hdrVrefMv_; }
 
   // vref_sweep / rfb_measure read the unprocessed rows and keep auto range from
   // moving Vref.
@@ -140,6 +152,8 @@ class RangeCompensator {
   RangeMode mode_ = RangeMode::Raw;
   bool leakComp_ = true;
   bool adcLinOn_ = true;
+  bool liveBOn_ = false;
+  LiveBShift liveB_[kRows] = {};
   float vrefMv_ = 330.0f;
   float rfb_[kRows] = {0};
   float offset_[kRows] = {0};

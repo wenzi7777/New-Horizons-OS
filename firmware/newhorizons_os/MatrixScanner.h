@@ -93,6 +93,8 @@ class MatrixScanner {
   // the mean of the successful reads out of `samples` per row, in millivolts.
   // rowOk[r] is false when every read of that row failed (ADC2 vs Wi-Fi).
   // Returns false only for bad arguments.
+  // Live B: the idle rows at vrefMv into the range compensator (when it wants them).
+  void readLiveB(float vrefMv);
   bool readIdleRows(float* outMv, bool* rowOk, size_t rows, uint8_t samples);
   // The same, read the way the scan reads a cell: one column driven at a time,
   // the rows in turn, `frames` times; a row's answer is the median over the
@@ -122,6 +124,8 @@ class MatrixScanner {
   // so the fit can leave that point out as it does a clipped mV reading.
   bool captureCellBlockMedian(uint16_t sensorIndex, uint32_t durationMs, float& outValue, bool markSaturated = false);
   bool captureAllBlockMedians(float* outValues, size_t count, uint32_t durationMs, bool markSaturated = false);
+  // Frames the last captureAllBlockMedians read (matrix_sample reports it).
+  uint32_t lastCaptureFrames() const { return lastCaptureFrames_; }
   bool shouldSendFrame(const MatrixFrame& frame) const;
   bool enqueuePacket(const uint8_t* data, size_t len, uint32_t seq, uint32_t timestampMs, uint8_t flags);
   bool sendQueuedPacket(StreamTransport& transport);
@@ -187,6 +191,7 @@ class MatrixScanner {
   size_t colCount_ = 0;
   uint16_t targetFps_ = kDefaultTargetFps;
   uint16_t settleUs_ = kDefaultSettleUs;
+  uint32_t lastCaptureFrames_ = 0;
   uint16_t sendEveryNFrames_ = kDefaultSendEveryNFrames;
   uint32_t frameSeq_ = 0;
   uint32_t nextScanDueUs_ = 0;

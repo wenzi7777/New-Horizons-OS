@@ -21,6 +21,8 @@ constexpr const char* kLegacyRefRfbKey = "rng_ref_rfb";
 constexpr const char* kLeakKey = "rng_leak";
 // ADC linearisation from the table (v2.6.2, on unless switched off by set_range adc_lin).
 constexpr const char* kAdcLinKey = "rng_alin";
+// Live B (v2.12, off unless switched on by set_range live_b).
+constexpr const char* kLiveBKey = "rng_liveb";
 constexpr const char* kRfbKey = "rfb_tbl";
 constexpr const char* kRfbStatusKey = "rfb_st";
 // The per-Vref calibration table (v2.6). A blob of another size (another
@@ -99,6 +101,10 @@ void RangeCompensator::begin(Storage& storage) {
   mode_ = mode <= 2 ? static_cast<RangeMode>(mode) : RangeMode::Raw;
   leakComp_ = storage.getUInt(kLeakKey, 1) != 0;
   adcLinOn_ = storage.getUInt(kAdcLinKey, 1) != 0;
+  liveBOn_ = storage.getUInt(kLiveBKey, 0) != 0;
+  for (size_t r = 0; r < kRows; ++r) {
+    liveB_[r].reset();
+  }
   // Rfb per row, then the ADC offset per row. A table from before the offsets
   // existed has the wrong length and is ignored (measure again).
   float table[2 * kRows] = {0};
@@ -249,6 +255,7 @@ void RangeCompensator::saveSettings() {
   storage_->putUInt(kModeKey, static_cast<uint32_t>(mode_));
   storage_->putUInt(kLeakKey, leakComp_ ? 1 : 0);
   storage_->putUInt(kAdcLinKey, adcLinOn_ ? 1 : 0);
+  storage_->putUInt(kLiveBKey, liveBOn_ ? 1 : 0);
 }
 
 void RangeCompensator::resetWindow(uint32_t nowMs) {
@@ -285,8 +292,45 @@ bool RangeCompensator::setAdcLinearization(bool on) {
     return false;
   }
   adcLinOn_ = on;
+  // The shifts were kept in the other domain (linearised or not): start again.
+  for (size_t r = 0; r < kRows; ++r) {
+    liveB_[r].reset();
+  }
   saveSettings();
   return true;
+}
+
+bool RangeCompensator::setLiveB(bool on) {
+  if (!enabled_) {
+    return false;
+  }
+  if (on != liveBOn_) {
+    for (size_t r = 0; r < kRows; ++r) {
+      liveB_[r].reset();
+    }
+  }
+  liveBOn_ = on;
+  saveSettings();
+  return true;
+}
+
+void RangeCompensator::updateLiveB(size_t row, float idleMv, float vrefMv) {
+  if (row >= kRows || (calRowMask_ & (1UL << row)) == 0) {
+    return;
+  }
+  const bool lin = adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0;
+  const float mv = lin ? adcLinearMv(idleMv, adcLin_[row]) : idleMv;
+  liveB_[row].update(mv, vrefMv, calPointsMv_, lin ? calOffLin_[row] : calOff_[row], calPoints_);
+}
+
+float RangeCompensator::liveBShiftMv(size_t row, float vrefMv, bool* known) const {
+  if (known != nullptr) {
+    *known = false;
+  }
+  if (!liveBOn_ || row >= kRows || (calRowMask_ & (1UL << row)) == 0) {
+    return 0.0f;
+  }
+  return liveB_[row].at(vrefMv, calPointsMv_, calPoints_, known);
 }
 
 void RangeCompensator::rebuildAdcLin() {
@@ -359,6 +403,9 @@ void RangeCompensator::setRfbTable(const float* ohm, const float* offsetMv, cons
 }
 
 void RangeCompensator::dropCalTable() {
+  for (size_t r = 0; r < kRows; ++r) {
+    liveB_[r].reset();
+  }
   calPoints_ = 0;
   calRowMask_ = 0;
   adcLinMask_ = 0;
@@ -476,7 +523,9 @@ float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, f
     }
   } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
     const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
-    float leak = hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_)
+    // Column 13 was read at the frame's Vref: against B there, live B's shift included.
+    const float shift13 = mode_ != RangeMode::Raw ? liveBShiftMv(row, vrefMv_) : 0.0f;
+    float leak = hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_, kLeakResistorOhm, shift13)
                           : leakMv(v13, vrefMv_, rfb, kLeakResistorOhm, offset_[row]);
     if (reread && hasTable) {
       // The same leak conductance, at the re-read's Vref: scale by C - B.
@@ -493,7 +542,7 @@ float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, f
     if (!hasTable) {
       return 0.0f;
     }
-    return conductanceFromTableUs(rawMv, vrefMv, calPointsMv_, off, on, calPoints_);
+    return conductanceFromTableUs(rawMv, vrefMv, calPointsMv_, off, on, calPoints_, liveBShiftMv(row, vrefMv));
   }
   return rawMv;
 }
@@ -806,6 +855,19 @@ String RangeCompensator::statusJson() const {
   // table gave a correction.
   jsonBoolField(out, "adc_linearization", adcLinOn_, first);
   jsonUnsignedField(out, "adc_lin_rows", adcLinRows(), first);
+  // Live B: the switch and, per row, the shift in use at the current Vref
+  // (mV, null while a row has none yet or no table).
+  jsonBoolField(out, "live_b", liveBOn_, first);
+  if (liveBOn_) {
+    out += ",\"live_b_shift_mv\":[";
+    for (size_t r = 0; r < kRows; ++r) {
+      bool known = false;
+      const float v = liveBShiftMv(r, vrefMv_, &known);
+      if (r) out += ",";
+      out += known ? String(v, 2) : String("null");
+    }
+    out += "]";
+  }
   jsonUnsignedField(out, "vref_mv", static_cast<uint32_t>(vrefMv_ + 0.5f), first);
   jsonUnsignedField(out, "auto_ceiling_mv", static_cast<uint32_t>(autoCeilingMv_ + 0.5f), first);
   // What holds auto range's ceiling: the GPIO45 strap check, the table's top
