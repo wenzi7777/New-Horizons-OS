@@ -546,6 +546,8 @@ void taskApps() {
   apps.service(nowMs);
 }
 
+void sendQueuedPacketIfAny(void);  // below: scanAndStreamIfDue drains the ring right after each scan
+
 void scanAndStreamIfDue() {
   if (!streamingGateOk()) {
     return;
@@ -623,6 +625,10 @@ void scanAndStreamIfDue() {
     if (!scanner.enqueuePacket(packetBuffer, len, frame.seq, frame.timestampMs, packetBuffer[3])) {
       scanner.recordUdpSend(false, 0);
     }
+    // Out with the scan, not a loop pass later: the scan runs as the urgent
+    // task, the stream_queue entry only once a pass, and a slow pass held two
+    // frames for one send. The ring still holds what a stalled network refuses.
+    sendQueuedPacketIfAny();
     return;
   }
   // Matches the original UDP-only code's behavior of not touching
@@ -641,7 +647,7 @@ void sendQueuedPacketIfAny() {
   if (!streamingGateOk() || !scanner.streamBufferEnabled()) {
     return;
   }
-  scanner.sendQueuedPacket(*activeTransport);
+  scanner.drainQueuedPackets(*activeTransport);
 }
 
 // Also runs in ESP-NOW mode, but only while the scanner is stopped

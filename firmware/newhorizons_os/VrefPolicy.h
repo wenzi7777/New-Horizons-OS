@@ -14,8 +14,12 @@ namespace nhos {
 // The value the DAC's EEPROM must hold and that every reboot returns to: the
 // same 0.33 V the 20k boards of the earlier revisions ran at.
 static constexpr uint16_t kVrefSafeMv = 330;
-// Lowest request set_vref accepts (the Vref sweep starts at 0.1 V).
-static constexpr uint16_t kVrefMinMv = 100;
+// Lowest request set_vref accepts (the Vref sweep starts here). 100 mV until
+// v2.12.0-beta.7: with a 20k Rfb that put the lowest resistance read at about
+// 0.7-1 kOhm; 50 mV halves it. Auto range goes no lower than the calibration
+// table's first point (RangeCompensator::tableFloorMv), so a board reaches
+// 50 mV only once rfb_measure has run on beta.7 or later.
+static constexpr uint16_t kVrefMinMv = 50;
 // Where the GPIO45 strap stops being safe: a reset that does not pass through
 // the shutdown handler (watchdog, brown-out, EN) keeps the DAC's register
 // value, and the 100k pull-down only wins below about this Vref.

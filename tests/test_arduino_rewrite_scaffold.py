@@ -1443,7 +1443,8 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn("queueMaxOccupiedFrames", header)
         self.assertIn("bool setStreamBufferConfig(bool enabled, uint8_t depthFrames);", header)
         self.assertIn("bool enqueuePacket(", header)
-        self.assertIn("bool sendQueuedPacket(", header)
+        self.assertIn("size_t drainQueuedPackets(", header)
+        self.assertIn('\\"queue_drained_max\\":', impl)
         self.assertIn('\\"queue_enabled\\":', impl)
         self.assertIn('\\"queue_depth_frames\\":', impl)
         self.assertIn('\\"queue_capacity_frames\\":', impl)
@@ -1452,7 +1453,7 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn('\\"queue_max_occupied_frames\\":', impl)
         self.assertIn("scanner.setStreamBufferConfig(", sketch)
         self.assertIn("scanner.enqueuePacket(", sketch)
-        self.assertIn("scanner.sendQueuedPacket(", sketch)
+        self.assertIn("scanner.drainQueuedPackets(", sketch)
 
     def test_device_config_defaults_board_aware_layout_and_ota_manifest(self):
         header = read_firmware("DeviceConfig.h")

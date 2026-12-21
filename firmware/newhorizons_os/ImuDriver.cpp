@@ -28,7 +28,13 @@ ImuDriver imuDriver(Wire);
 
 int8_t ImuDriver::configure_sensor(struct bmi2_dev* dev) {
   dev_ = dev;
-  const int8_t rslt = BoschSensorClass::configure_sensor(dev);
+  int8_t rslt = BoschSensorClass::configure_sensor(dev);
+  if (rslt != BMI2_OK) return rslt;
+  // Advanced power save off: with it on, the Bosch API waits 450 us after
+  // every register access (bmi2_get_regs), and one accel+gyro read took
+  // 2.5 ms -- 14 % of the loop at 57 reads/s (2026-12-22, A6DC). Off costs a
+  // few hundred uA, nothing next to the board.
+  rslt = bmi2_set_adv_power_save(BMI2_DISABLE, dev);
   if (rslt != BMI2_OK) return rslt;
   // The library always sets 100 Hz; replace it with the rate the scan needs.
   return applyImuOdr();

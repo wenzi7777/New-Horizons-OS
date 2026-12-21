@@ -1002,6 +1002,15 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
     }
     range_->setVrefMv(static_cast<float>(vref_->vrefMv()));
   };
+  // Auto range carries adaptive readout with it (v2.12.0-beta.7): auto moves
+  // Vref all the time, and the table's B alone read -100..+780 % off on a
+  // 4.7M (16D4, 2026-12-22). Asked for together with adaptive off: refused
+  // before anything changes.
+  const String requestedMode = extractString(request, "mode");
+  const bool endsInAuto = requestedMode == "auto" || (requestedMode.isEmpty() && range_->mode() == RangeMode::Auto);
+  if (endsInAuto && request.indexOf("\"adaptive\"") >= 0 && !extractBool(request, "adaptive", true)) {
+    return error(cmd, "range_auto_requires_adaptive");
+  }
   // The output unit cannot change under an open calibration session: its
   // draft is being captured in the current one.
   if (calibration_ && calibration_->sessionActive() &&
@@ -1076,9 +1085,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
     for (const char* key : kReadoutKeys) {
       any = any || request.indexOf(key) >= 0;
     }
-    if (any) {
+    const bool forceAdaptive = endsInAuto && range_->calibrated();
+    if (any || (forceAdaptive && !range_->readout().adaptive)) {
       ReadoutConfig rc = range_->readout();
-      rc.adaptive = extractBool(request, "adaptive", rc.adaptive);
+      rc.adaptive = forceAdaptive || extractBool(request, "adaptive", rc.adaptive);
       rc.dither = extractBool(request, "dither", rc.dither);
       rc.localSlope = extractBool(request, "local_slope", rc.localSlope);
       rc.fineAdc = extractBool(request, "fine_adc", rc.fineAdc);
@@ -1091,7 +1101,7 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
       }
     }
   }
-  const String mode = extractString(request, "mode");
+  const String& mode = requestedMode;
   if (!mode.isEmpty()) {
     RangeMode next;
     if (mode == "raw") {
@@ -1258,9 +1268,10 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   // the low end where the ADC's and the DAC's errors change fastest, up to the
   // GPIO45 strap ceiling (that top itself is the last point when it falls
   // between the grid's). The same off / on readings give the Rfb fit and, kept
-  // per point, the table conductance is computed from. Up to 700 mV the grid is
-  // what it was before v2.9; C past the rail higher up is extrapolated per row.
-  static const int kGridMv[] = {100, 125, 150, 200, 250, 330, 450, 550, 700, 1000, 1400};
+  // per point, the table conductance is computed from. C past the rail higher
+  // up is extrapolated per row. 50 mV took 125's place in v2.12.0-beta.7 (the
+  // Vref floor, kVrefMinMv): the table keeps its 12 points and its format.
+  static const int kGridMv[] = {50, 100, 150, 200, 250, 330, 450, 550, 700, 1000, 1400};
   constexpr size_t kGridPoints = sizeof(kGridMv) / sizeof(kGridMv[0]);
   static_assert(kGridPoints < kCalTableMaxPoints, "room for the top point");
   float rfb[kRows] = {0};

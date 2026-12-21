@@ -62,6 +62,8 @@ struct ScanHealth {
   uint16_t queueOccupiedFrames = 0;
   uint32_t queueDroppedFrames = 0;
   uint16_t queueMaxOccupiedFrames = 0;
+  // Most frames one drainQueuedPackets() call sent (> 1: a backlog was cleared at once).
+  uint16_t queueDrainedMax = 0;
   uint16_t targetFps = kDefaultTargetFps;
   uint16_t settleUs = kDefaultSettleUs;
   uint16_t sendEveryNFrames = kDefaultSendEveryNFrames;
@@ -137,7 +139,10 @@ class MatrixScanner {
   uint32_t lastCaptureFrames() const { return lastCaptureFrames_; }
   bool shouldSendFrame(const MatrixFrame& frame) const;
   bool enqueuePacket(const uint8_t* data, size_t len, uint32_t seq, uint32_t timestampMs, uint8_t flags);
-  bool sendQueuedPacket(StreamTransport& transport);
+  // Sends queued packets oldest first until the queue is empty, the transport
+  // is not ready or a send fails (that packet stays queued for the next call).
+  // Returns the packets sent.
+  size_t drainQueuedPackets(StreamTransport& transport);
   void recordUdpSend(bool ok, uint32_t durationUs);
   ScanHealth health() const;
   String healthJson() const;
@@ -227,6 +232,7 @@ class MatrixScanner {
   uint8_t queueCount_ = 0;
   uint32_t queueDroppedFrames_ = 0;
   uint8_t queueMaxOccupiedFrames_ = 0;
+  uint8_t queueDrainedMax_ = 0;
   PacketSlot packetQueue_[kMaxScanRingFrames];
   uint32_t lastPerfLogMs_ = 0;
   float captureTotalsScratch_[kMaxSensors] = {0};

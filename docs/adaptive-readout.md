@@ -118,6 +118,22 @@ the tracker's whole table (`readout_detail`: per entry and row `shift_mv`,
 `k`, `age_ms`, `n`). Turning `adaptive` or `fine_adc` over, `adc_lin`, a new
 table and a reboot all empty the tracker.
 
+**Auto range carries it (v2.12.0-beta.7).** `set_range`/`set_readout` with
+`mode: "auto"` turns `adaptive` on; auto together with `adaptive: false` is
+refused (`range_auto_requires_adaptive`), and a board saved in auto with
+adaptive off by an earlier beta gets it at boot. The apps show one choice,
+**Auto range**, whose hint lists what it turns on; `adaptive` on its own
+(conductance, fixed Vref) is offered only in developer mode.
+
+**Vref floor 50 mV (beta.7, was 100).** The calibration grid starts at
+50 mV (125 dropped to stay within 12 points). Auto range goes no lower than
+the table's first point, so a board calibrated before beta.7 stays at
+100 mV until `rfb_measure` runs again. Near the floor the dither's amplitude
+shrinks to the room left below the base (`ditherWindow`: at the floor
+itself, none) instead of lifting the base, and
+the local slope's blend tops out at that frame's real dither amplitude, not
+25.8 mV.
+
 `status.range.readout`: the settings; `active`; the frame just read
 (`dither_offset_codes`, `frame_vref_actual_mv`); frame start-to-start time
 (`frame_period_us`, `frame_period_max_us`, `floor_misses`); the tracker

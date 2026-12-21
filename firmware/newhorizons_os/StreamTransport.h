@@ -19,7 +19,7 @@ class StreamTransport {
   // Whether this transport currently has somewhere to send to (UDP: a
   // discovered/configured host; ESP-NOW: paired with a Hub). Callers that
   // hold data pending until a destination exists (see
-  // MatrixScanner::sendQueuedPacket()) must check this before consuming a
+  // MatrixScanner::drainQueuedPackets()) must check this before consuming a
   // queued packet -- matches the original UDP-only code's behavior of
   // leaving a queued packet in place rather than discarding it when no
   // host was configured.

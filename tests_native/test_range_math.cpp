@@ -567,6 +567,35 @@ void testAdaptiveReadout() {
   assert(localSlopeSignalMv(60.0f, 1.25f) == 60.0f);  // beta.4 divided this one by k (w 0.08)
   assert(near(localSlopeSignalMv(-3.0f, 1.25f), -2.4f, 1e-5f));
   assert(localSlopeSignalMv(3.0f, 2.0f) == 3.0f);  // an implausible k is not used
+  // A smaller span near the Vref floor (ditherWindow): k only below its amplitude.
+  assert(localSlopeSignalMv(10.0f, 1.25f, 8.0f) == 10.0f);
+  assert(near(localSlopeSignalMv(3.0f, 1.25f, 8.0f), 2.4f, 1e-5f));
+  assert(localSlopeSignalMv(3.0f, 1.25f, 0.0f) == 3.0f);  // no dither at all: no k
+
+  // ditherWindow: DAC codes, 1 code ~0.8 mV; floor 50 mV ~62, ceiling 2000 mV ~2482.
+  {
+    int base = 1000;  // the middle: untouched
+    assert(ditherWindow(base, 62, 2482, 32) == 32 && base == 1000);
+    base = 2482;  // at the ceiling: the whole span moves down (beta.5)
+    assert(ditherWindow(base, 62, 2482, 32) == 32 && base == 2450);
+    base = 62;  // at the floor: no dither, the base stays (beta.7)
+    assert(ditherWindow(base, 62, 2482, 32) == 0 && base == 62);
+    base = 124;  // 100 mV over a 50 mV floor: 62 codes of room, the whole span
+    assert(ditherWindow(base, 62, 2482, 32) == 32 && base == 124);
+    base = 80;  // 18 codes above the floor: shrunk to 18, never above the base + 18
+    assert(ditherWindow(base, 62, 2482, 32) == 18 && base == 80);
+    base = 100;  // no room for the span at all: left alone, the caller clamps
+    assert(ditherWindow(base, 90, 120, 32) == 32 && base == 100);
+    assert(ditherWindow(base, 62, 2482, 0) == 0);
+  }
+  assert(ditherScaledOffset(32, 32, 32) == 32 && ditherScaledOffset(-32, 32, 32) == -32);
+  assert(ditherScaledOffset(32, 18, 32) == 18 && ditherScaledOffset(-32, 18, 32) == -18);
+  assert(ditherScaledOffset(16, 18, 32) == 9 && ditherScaledOffset(-31, 18, 32) == -17);
+  assert(ditherScaledOffset(20, 0, 32) == 0);
+  for (int o = -32; o <= 32; ++o) {
+    const int v = ditherScaledOffset(o, 18, 32);
+    assert(v >= -18 && v <= 18);
+  }
 
   // The table's B slope: inside a segment that segment's, at a point the mean.
   const float pts[3] = {330.0f, 700.0f, 2000.0f};

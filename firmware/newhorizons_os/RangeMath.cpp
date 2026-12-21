@@ -530,15 +530,40 @@ float deditherMv(float vMv, float baseVrefMv, float actualVrefMv) {
   return vMv * baseVrefMv / actualVrefMv;
 }
 
-float localSlopeSignalMv(float signalMv, float k) {
+int ditherWindow(int& baseCode, int bottomCode, int topCode, int spanCodes) {
+  if (spanCodes <= 0 || topCode - bottomCode < 2 * spanCodes) {
+    return spanCodes > 0 ? spanCodes : 0;  // no room: the caller clamps each code
+  }
+  if (baseCode + spanCodes > topCode) {
+    baseCode = topCode - spanCodes;
+    return spanCodes;
+  }
+  if (baseCode - spanCodes < bottomCode) {
+    const int left = baseCode - bottomCode;
+    return left > 0 ? left : 0;
+  }
+  return spanCodes;
+}
+
+int ditherScaledOffset(int offsetCodes, int effSpan, int spanCodes) {
+  if (spanCodes <= 0 || effSpan >= spanCodes) {
+    return offsetCodes;
+  }
+  if (effSpan <= 0) {
+    return 0;
+  }
+  return offsetCodes * effSpan / spanCodes;  // toward zero: stays inside +-effSpan
+}
+
+float localSlopeSignalMv(float signalMv, float k, float hiMv) {
   if (!(k >= kSlopeMin && k <= kSlopeMax)) {
     return signalMv;
   }
   const float a = signalMv < 0.0f ? -signalMv : signalMv;
-  if (a >= kSlopeBlendHiMv) {
+  if (a >= hiMv) {
     return signalMv;
   }
-  const float w = a <= kSlopeBlendLoMv ? 1.0f : (kSlopeBlendHiMv - a) / (kSlopeBlendHiMv - kSlopeBlendLoMv);
+  const float w = a <= kSlopeBlendLoMv ? 1.0f : (hiMv - a) / (hiMv - kSlopeBlendLoMv);
   return w * (signalMv / k) + (1.0f - w) * signalMv;
 }
 

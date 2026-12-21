@@ -158,6 +158,10 @@ class RangeCompensator {
   size_t calTableRows() const { return static_cast<size_t>(__builtin_popcount(calRowMask_)); }
   size_t calTablePoints() const { return calPoints_; }
   bool calibrated() const { return calTableRows() > 0; }
+  // The lowest Vref anything here may use: kVrefMinMv, or the table's first
+  // point when that is higher (a table measured before v2.12.0-beta.7 starts
+  // at 100 mV; nothing extrapolates below it until rfb_measure runs again).
+  float tableFloorMv() const;
   // Rows of the table whose readings gave an ADC correction, and that correction
   // (kAdcLinParams mV at the interior kAdcLinKnotsMv; all 0 for other rows).
   size_t adcLinRows() const;
@@ -234,6 +238,7 @@ class RangeCompensator {
     bool tableOk = false;
     float b = 0.0f;
     float c = 0.0f;
+    float slopeHiMv = kSlopeBlendHiMv;  // the dither's amplitude at baseMv (ditherWindow)
     uint32_t leakStamp = 0;
     float leakAt = 0.0f;
     float leakV13 = 0.0f;

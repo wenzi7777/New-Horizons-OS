@@ -261,6 +261,11 @@ void RangeCompensator::begin(Storage& storage) {
     readoutCfg_.underMv = rb.underMv;
     readoutCfg_.sanitize();
   }
+  // Auto range carries adaptive readout (v2.12.0-beta.7, set_range): a board
+  // saved in auto with adaptive off by an earlier firmware gets it now.
+  if (mode_ == RangeMode::Auto && !readoutCfg_.adaptive) {
+    readoutCfg_.adaptive = true;
+  }
   if (readoutCfg_.adaptive) {
     // Every boot starts with an empty tracker: cells read invalid until it fills.
     tracker_ = new (std::nothrow) Tracker();
@@ -599,6 +604,11 @@ void RangeCompensator::beginFrame(size_t rows, size_t cols, bool capture) {
     frameOffset_ = o;
     frameActualMv_ = dacActualMv_;
   }
+}
+
+float RangeCompensator::tableFloorMv() const {
+  const float minMv = static_cast<float>(kVrefMinMv);
+  return calPoints_ > 0 && calPointsMv_[0] > minMv ? calPointsMv_[0] : minMv;
 }
 
 float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, float vrefMv, bool reread) {
@@ -1039,6 +1049,12 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
     rc.bp = BPrediction();
     rc.haveB = predictB(row, baseMv, actualMv, rc.bp);
     rc.tableOk = calTableAt(actualMv, calPointsMv_, off, on, calPoints_, rc.b, rc.c);
+    rc.slopeHiMv = readoutCfg_.dither && vref_ != nullptr
+                       ? static_cast<float>(vref_->ditherSpanCodes(static_cast<uint16_t>(baseMv + 0.5f),
+                                                                   kDitherAmplitudeCodes,
+                                                                   static_cast<uint16_t>(tableFloorMv() + 0.5f))) *
+                             kDacMvPerCode
+                       : kSlopeBlendHiMv;
   }
   const BPrediction& bp = rc.bp;
   const bool haveB = rc.haveB;
@@ -1087,10 +1103,10 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
   float signal = v - bp.bMv;
   if (readoutCfg_.localSlope) {
     const float a = signal < 0.0f ? -signal : signal;
-    if (!bp.haveK && a < kSlopeBlendHiMv) {
+    if (!bp.haveK && a < rc.slopeHiMv) {
       return 0.0f;  // a small signal needs k and there is none yet
     }
-    signal = localSlopeSignalMv(signal, bp.k);
+    signal = localSlopeSignalMv(signal, bp.k, rc.slopeHiMv);
   }
   if (isSaturatedMv(rawMv)) {
     status = CellStatus::Over;
@@ -1119,8 +1135,10 @@ bool RangeCompensator::writeDither(uint16_t baseMv, int8_t offset, uint32_t sett
     need = d <= 1 ? kDitherSettleUs : (d <= 2 * kDitherAmplitudeCodes + 4 ? kTrackerSameGearSettleUs : kVrefSettleUs);
   }
   float actual = 0.0f;
-  // The whole dither span inside the DAC's range: at the ceiling it moves down.
-  const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual, kDitherAmplitudeCodes);
+  // The whole dither span inside the DAC's range: at the ceiling it moves
+  // down, at the floor (the table's first point) it shrinks.
+  const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual, kDitherAmplitudeCodes,
+                                          static_cast<uint16_t>(tableFloorMv() + 0.5f));
   dacValid_ = ok;
   dacBase_ = baseMv;
   dacOffset_ = offset;
@@ -1385,8 +1403,9 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   setVrefMv(static_cast<float>(vref.vrefMv()));
   const float strapMv = static_cast<float>(vref.strapCeilingMv());
   const float tableTopMv = calPoints_ > 0 ? calPointsMv_[calPoints_ - 1] : 0.0f;
-  autoCeilingMv_ = autoRangeCeilingMv(strapMv, static_cast<float>(kVrefMinMv), tableTopMv);
-  autoCeilingBy_ = autoCeilingMv_ <= static_cast<float>(kVrefMinMv)
+  const float floorMv = tableFloorMv();
+  autoCeilingMv_ = autoRangeCeilingMv(strapMv, floorMv, tableTopMv);
+  autoCeilingBy_ = autoCeilingMv_ <= floorMv
                        ? "floor"
                        : ((tableTopMv > 0.0f ? tableTopMv : kAutoRangeMaxVrefMv) < strapMv ? "table" : "strap");
   if (mode_ != RangeMode::Auto || !calibrated()) {
@@ -1420,7 +1439,7 @@ void RangeCompensator::service(uint32_t nowMs, VrefManager& vref) {
   in.quietMs = nowMs - lastSatMs_;
   in.windowPeakMv = peakWindow_.peakMv();
   in.windowMs = nowMs - windowStartMs_;
-  in.floorMv = static_cast<float>(kVrefMinMv);
+  in.floorMv = floorMv;
   in.softFloorMv = kAutoRangeSoftFloorMv;
   in.ceilingMv = autoCeilingMv_;
   in.framesAtVref = framesAtVref_;

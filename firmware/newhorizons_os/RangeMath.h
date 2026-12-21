@@ -343,6 +343,16 @@ static constexpr int8_t kDitherAmplitudeCodes = 32;
 // A one-code step needs < 0.05 LSB left of 0.8 mV: 4 tau of the 100 us Vref filter.
 static constexpr uint32_t kDitherSettleUs = 400;
 int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude = kDitherAmplitudeCodes);
+// Where the +-spanCodes triangle sits for a base DAC code inside [bottomCode,
+// topCode]. At the top the whole span moves down (a small signal there needs
+// all of it, v2.12.0-beta.5). At the bottom it shrinks instead of moving up:
+// until beta.6 a 100 mV floor dithered over 100-151.6 mV, and the top of that
+// set where a low-resistance cell saturates (about 1 kOhm with a 20k Rfb). The
+// floor only serves cells near saturation, whose hundreds of mV the ADC's
+// ripple (about 1 mV) barely touches. Returns the span left; baseCode may move.
+int ditherWindow(int& baseCode, int bottomCode, int topCode, int spanCodes);
+// offsetCodes (a step of the +-spanCodes triangle) on a triangle shrunk to effSpan.
+int ditherScaledOffset(int offsetCodes, int effSpan, int spanCodes);
 // A reading taken at actualVrefMv, as if read at baseVrefMv (auto range's
 // thresholds and HDR trigger compare it with fixed millivolts).
 float deditherMv(float vMv, float baseVrefMv, float actualVrefMv);
@@ -350,14 +360,16 @@ float deditherMv(float vMv, float baseVrefMv, float actualVrefMv);
 // Local slope: k is the ADC's slope over the few mV the dither moves B, so it
 // only describes a signal that stays inside that span. A signal under
 // kSlopeBlendLoMv is divided by k, one over kSlopeBlendHiMv (the dither's
-// amplitude) is left as it is (adc_lin covers that scale), and between the two
+// amplitude; the frame's own where ditherWindow shrank it) is left as it is (adc_lin covers that scale), and between the two
 // the weight of 1/k falls linearly. (Until v2.12.0-beta.4: 16 and 64 mV, which
 // put a +-8..18 % bias on 20-60 mV signals, 470k-1M at 550-1000 mV, 2026-12-22.)
 static constexpr float kSlopeBlendLoMv = 4.0f;
 static constexpr float kSlopeBlendHiMv = kDitherAmplitudeCodes * kDacMvPerCode;
 static constexpr float kSlopeMin = 0.5f;
 static constexpr float kSlopeMax = 1.5f;
-float localSlopeSignalMv(float signalMv, float k);
+// hiMv: the frame's dither amplitude in mV (smaller near the Vref floor, see
+// ditherWindow); k means nothing for a signal past it.
+float localSlopeSignalMv(float signalMv, float k, float hiMv = kSlopeBlendHiMv);
 
 // The table's dB/dVref at vrefMv (the mean of the two segments at a point): the
 // true change of B a DAC step makes, which the tracker regresses its readings on.

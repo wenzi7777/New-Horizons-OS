@@ -744,30 +744,32 @@ bool MatrixScanner::enqueuePacket(const uint8_t* data, size_t len, uint32_t seq,
   return true;
 }
 
-bool MatrixScanner::sendQueuedPacket(StreamTransport& transport) {
-  if (!streamBufferEnabled() || queueCount_ == 0 || !transport.ready()) {
-    return false;
-  }
-
-  PacketSlot& slot = packetQueue_[queueTail_];
-  if (!slot.occupied || slot.len == 0) {
-    slot.occupied = false;
-    queueTail_ = static_cast<uint8_t>((queueTail_ + 1) % max<uint8_t>(1, queueDepthFrames_));
-    if (queueCount_ > 0) {
-      --queueCount_;
+size_t MatrixScanner::drainQueuedPackets(StreamTransport& transport) {
+  // All of the backlog, not one packet a call: the scan runs as the
+  // scheduler's urgent task, so a slow loop pass (a 5 ms tracker slot, the
+  // IMU) held two frames for one send and a full queue dropped the rest --
+  // 14 of 55 frames a second on a 14x13 matrix with adaptive readout
+  // (2026-12-22, A6DC), whatever the queue's depth.
+  size_t sent = 0;
+  const uint8_t depth = max<uint8_t>(1, queueDepthFrames_);
+  while (streamBufferEnabled() && queueCount_ > 0 && sent < depth && transport.ready()) {
+    PacketSlot& slot = packetQueue_[queueTail_];
+    if (slot.occupied && slot.len != 0) {
+      const uint32_t udpStartUs = micros();
+      const bool ok = transport.sendFrame(slot.bytes, slot.len);
+      recordUdpSend(ok, micros() - udpStartUs);
+      if (!ok) {
+        break;  // the network stalled: the packet waits in the ring for the next call
+      }
+      ++sent;
     }
-    return false;
-  }
-
-  const uint32_t udpStartUs = micros();
-  const bool sent = transport.sendFrame(slot.bytes, slot.len);
-  recordUdpSend(sent, micros() - udpStartUs);
-
-  slot.occupied = false;
-  slot.len = 0;
-  queueTail_ = static_cast<uint8_t>((queueTail_ + 1) % queueDepthFrames_);
-  if (queueCount_ > 0) {
+    slot.occupied = false;
+    slot.len = 0;
+    queueTail_ = static_cast<uint8_t>((queueTail_ + 1) % depth);
     --queueCount_;
+  }
+  if (sent > queueDrainedMax_) {
+    queueDrainedMax_ = static_cast<uint8_t>(sent);
   }
   return sent;
 }
@@ -878,6 +880,7 @@ ScanHealth MatrixScanner::health() const {
   item.queueOccupiedFrames = queueEnabled_ ? queueCount_ : 0;
   item.queueDroppedFrames = queueDroppedFrames_;
   item.queueMaxOccupiedFrames = queueMaxOccupiedFrames_;
+  item.queueDrainedMax = queueDrainedMax_;
   item.targetFps = targetFps_;
   item.settleUs = settleUs_;
   item.sendEveryNFrames = sendEveryNFrames_;
@@ -938,6 +941,8 @@ String MatrixScanner::healthJson() const {
   out += h.queueDroppedFrames;
   out += ",\"queue_max_occupied_frames\":";
   out += h.queueMaxOccupiedFrames;
+  out += ",\"queue_drained_max\":";
+  out += h.queueDrainedMax;
   const ScanLateness& late = h.startLateness;
   out += ",\"start_lateness\":{\"samples\":";
   out += late.samples;
@@ -1040,6 +1045,7 @@ void MatrixScanner::clearPacketQueue() {
   queueTail_ = 0;
   queueCount_ = 0;
   queueMaxOccupiedFrames_ = 0;
+  queueDrainedMax_ = 0;
   for (size_t i = 0; i < kMaxScanRingFrames; ++i) {
     packetQueue_[i].occupied = false;
     packetQueue_[i].len = 0;

@@ -18,7 +18,7 @@ void testCodeConversion() {
   assert(dacCodeToVrefMv(2048) == 1650);
   assert(dacCodeToVrefMv(5000) == dacCodeToVrefMv(4095));
   // The safe value survives a round trip within one LSB (0.8 mV).
-  for (uint16_t mv = 100; mv <= 2000; mv += 7) {
+  for (uint16_t mv = 50; mv <= 2000; mv += 7) {
     const uint16_t back = dacCodeToVrefMv(vrefMvToDacCode(mv));
     assert((back > mv ? back - mv : mv - back) <= 1);
   }
@@ -28,7 +28,9 @@ void testLimitAndRequest() {
   assert(clampVrefLimitMv(0) == kVrefSafeMv);
   assert(clampVrefLimitMv(800) == 800);
   assert(clampVrefLimitMv(50000) == kVrefAbsoluteMaxMv);
-  assert(checkVrefRequest(99, 800) == VrefRequest::BelowMinimum);
+  assert(kVrefMinMv == 50);  // 100 until v2.12.0-beta.7
+  assert(checkVrefRequest(49, 800) == VrefRequest::BelowMinimum);
+  assert(checkVrefRequest(50, 800) == VrefRequest::Ok);
   assert(checkVrefRequest(100, 800) == VrefRequest::Ok);
   assert(checkVrefRequest(800, 800) == VrefRequest::Ok);
   assert(checkVrefRequest(801, 800) == VrefRequest::AboveLimit);

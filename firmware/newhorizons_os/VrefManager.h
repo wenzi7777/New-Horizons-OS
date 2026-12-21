@@ -59,12 +59,16 @@ class VrefManager {
   bool writeTransientMv(uint16_t mv);
   bool restoreDac();
   // Adaptive readout (RangeCompensator): the DAC at baseMv's code plus
-  // offsetCodes (the dither), within [kVrefMinMv, ceilingMv()]. With spanCodes,
-  // a base closer than that to either end is moved in so the whole +-spanCodes
-  // still fits (a dither clipped at the ceiling leaves one side only and no
-  // slope); the offset is then clamped as before. actualMv: the Vref that code
+  // offsetCodes (the dither), within [floorMv (kVrefMinMv when 0), ceilingMv()].
+  // With spanCodes the triangle is placed by ditherWindow (RangeMath.h): at the
+  // ceiling the base moves down so the whole +-spanCodes fits (a dither clipped
+  // there leaves one side only and no slope), at the floor the triangle
+  // shrinks; the offset is then clamped as before. actualMv: the Vref that code
   // gives, unrounded. vrefMv() stays the frame's own Vref.
-  bool writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv, int spanCodes = 0);
+  bool writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv, int spanCodes = 0,
+                        uint16_t floorMv = 0);
+  // The dither span ditherWindow leaves at baseMv (spanCodes when it fits).
+  int ditherSpanCodes(uint16_t baseMv, int spanCodes, uint16_t floorMv = 0) const;
   // The unrounded Vref of mv's DAC code (vrefMv() itself: the code written for it).
   float codeMv(uint16_t mv) const;
   // DAC writes since boot: a change tells the adaptive readout someone else
