@@ -54,10 +54,18 @@ their mean (a dither) +13 %; the mean divided by the local slope −3.4 %. At
   HDR level stays fresh; otherwise all slots stay on the current Vref (an
   off-grid manual Vref gets an extra entry of its own).
 - **A cell:** `B = table_B(gear) + b0 + k · x(actual Vref)`; signal = reading
-  − B (after `adc_lin` and leak compensation, as before); below 16 mV the
-  signal is divided by k, between 16 and 64 mV the weight of 1/k falls
-  linearly, above 64 mV k is not used (`adc_lin` covers that scale). Then
-  G = signal / (C − B) at the actual Vref, as before.
+  − B (after `adc_lin` and leak compensation, as before); below 4 mV the
+  signal is divided by k, between 4 mV and the dither's amplitude (8.06 mV)
+  the weight of 1/k falls linearly, above it k is not used (`adc_lin` covers
+  that scale). k is the ADC's slope over the few mV the dither moves B, so it
+  says nothing about a larger signal: until v2.12.0-beta.4 it was applied up
+  to 64 mV and biased 20–60 mV signals by ±8–18 % (470k–1M at 550–1000 mV,
+  2026-12-22). Then G = signal / (C − B) at the actual Vref, as before.
+- **At the Vref ceiling** (the limit, or the strap guard's) the dither is not
+  clipped: the whole ±10-code triangle moves down so it fits (likewise up at
+  the floor). Clipped, the top gear only had offsets on one side, too little
+  spread for k, and every small signal there read invalid (1M–4.7M at
+  2000 mV, beta.4).
 - **Auto range** compares de-dithered readings (`V · Vref_gear / Vref_actual`)
   with its thresholds (a clipped reading stays clipped), and predicts with
   the table's B plus each gear's live shift.

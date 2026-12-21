@@ -1118,7 +1118,8 @@ bool RangeCompensator::writeDither(uint16_t baseMv, int8_t offset, uint32_t sett
     need = d <= 1 ? kDitherSettleUs : (d <= 2 * kDitherAmplitudeCodes + 4 ? kTrackerSameGearSettleUs : kVrefSettleUs);
   }
   float actual = 0.0f;
-  const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual);
+  // The whole dither span inside the DAC's range: at the ceiling it moves down.
+  const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual, kDitherAmplitudeCodes);
   dacValid_ = ok;
   dacBase_ = baseMv;
   dacOffset_ = offset;

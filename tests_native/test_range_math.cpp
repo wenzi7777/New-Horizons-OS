@@ -553,12 +553,18 @@ void testAdaptiveReadout() {
   assert(near(deditherMv(2016.0f, 1000.0f, 1008.0f), 2000.0f, 1e-3f));
   assert(deditherMv(5.0f, 1000.0f, 0.0f) == 5.0f);
 
-  // Local slope: divided by k below 16 mV, blended to 64, untouched above.
-  assert(near(localSlopeSignalMv(10.0f, 1.25f), 8.0f, 1e-5f));
-  assert(near(localSlopeSignalMv(40.0f, 1.25f), 0.5f * 32.0f + 0.5f * 40.0f, 1e-4f));
-  assert(localSlopeSignalMv(100.0f, 1.25f) == 100.0f);
-  assert(near(localSlopeSignalMv(-10.0f, 1.25f), -8.0f, 1e-5f));
-  assert(localSlopeSignalMv(10.0f, 2.0f) == 10.0f);  // an implausible k is not used
+  // Local slope: divided by k below 4 mV, blended to the dither's amplitude
+  // (8.06 mV), untouched above: k is only known over the span the dither moves B.
+  assert(near(kSlopeBlendHiMv, 8.0566f, 1e-3f));
+  assert(near(localSlopeSignalMv(3.0f, 1.25f), 2.4f, 1e-5f));
+  {
+    const float a = 6.0f, w = (kSlopeBlendHiMv - a) / (kSlopeBlendHiMv - kSlopeBlendLoMv);
+    assert(near(localSlopeSignalMv(a, 1.25f), w * a / 1.25f + (1.0f - w) * a, 1e-4f));
+  }
+  assert(localSlopeSignalMv(10.0f, 1.25f) == 10.0f);
+  assert(localSlopeSignalMv(30.0f, 1.25f) == 30.0f);  // beta.4 divided this one by k (w 0.71)
+  assert(near(localSlopeSignalMv(-3.0f, 1.25f), -2.4f, 1e-5f));
+  assert(localSlopeSignalMv(3.0f, 2.0f) == 3.0f);  // an implausible k is not used
 
   // The table's B slope: inside a segment that segment's, at a point the mean.
   const float pts[3] = {330.0f, 700.0f, 2000.0f};

@@ -163,13 +163,20 @@ bool VrefManager::restoreDac() {
   return dacOk_ && writeDac(baseCode_, false);
 }
 
-bool VrefManager::writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv) {
+bool VrefManager::writeOffsetCodes(uint16_t baseMv, int offsetCodes, float& actualMv, int spanCodes) {
   // The frame's own Vref (baseMv = vrefMv()) or an HDR level / tracker gear,
   // moved by the dither offset; never above what any Vref may be now.
-  const uint16_t base = baseMv == vrefMv_ ? baseCode_ : vrefMvToDacCode(baseMv);
-  int code = static_cast<int>(base) + offsetCodes;
+  int base = static_cast<int>(baseMv == vrefMv_ ? baseCode_ : vrefMvToDacCode(baseMv));
   const int top = static_cast<int>(vrefMvToDacCode(ceilingMv()));
   const int bottom = static_cast<int>(vrefMvToDacCode(kVrefMinMv));
+  if (spanCodes > 0 && top - bottom >= 2 * spanCodes) {
+    if (base + spanCodes > top) {
+      base = top - spanCodes;
+    } else if (base - spanCodes < bottom) {
+      base = bottom + spanCodes;
+    }
+  }
+  int code = base + offsetCodes;
   if (code > top) {
     code = top;
   }
@@ -306,7 +313,7 @@ bool VrefManager::setVrefMv(uint32_t, const char*& error, bool) {
 }
 bool VrefManager::writeTransientMv(uint16_t) { return false; }
 bool VrefManager::restoreDac() { return false; }
-bool VrefManager::writeOffsetCodes(uint16_t, int, float&) { return false; }
+bool VrefManager::writeOffsetCodes(uint16_t, int, float&, int) { return false; }
 float VrefManager::codeMv(uint16_t mv) const { return static_cast<float>(mv); }
 bool VrefManager::setCalibration(bool, const char*& error) {
   error = "calibration_switch_unsupported";

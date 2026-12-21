@@ -342,11 +342,14 @@ int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude = kDitherAmplitudeCodes
 // thresholds and HDR trigger compare it with fixed millivolts).
 float deditherMv(float vMv, float baseVrefMv, float actualVrefMv);
 
-// Local slope: a signal under kSlopeBlendLoMv is divided by k, one over
-// kSlopeBlendHiMv is left as it is (adc_lin covers that scale), and between the
-// two the weight of 1/k falls linearly.
-static constexpr float kSlopeBlendLoMv = 16.0f;
-static constexpr float kSlopeBlendHiMv = 64.0f;
+// Local slope: k is the ADC's slope over the few mV the dither moves B, so it
+// only describes a signal that stays inside that span. A signal under
+// kSlopeBlendLoMv is divided by k, one over kSlopeBlendHiMv (the dither's
+// amplitude) is left as it is (adc_lin covers that scale), and between the two
+// the weight of 1/k falls linearly. (Until v2.12.0-beta.4: 16 and 64 mV, which
+// put a +-8..18 % bias on 20-60 mV signals, 470k-1M at 550-1000 mV, 2026-12-22.)
+static constexpr float kSlopeBlendLoMv = 4.0f;
+static constexpr float kSlopeBlendHiMv = kDitherAmplitudeCodes * kDacMvPerCode;
 static constexpr float kSlopeMin = 0.5f;
 static constexpr float kSlopeMax = 1.5f;
 float localSlopeSignalMv(float signalMv, float k);
