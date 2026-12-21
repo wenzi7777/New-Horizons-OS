@@ -214,6 +214,28 @@ class RangeCompensator {
   float entryMv(int e) const;
   float entryTableB(size_t row, int e, bool lin) const;
   bool predictB(size_t row, float baseMv, float actualMv, BPrediction& out) const;
+  // What adaptiveValue needs per row, the same for every cell of a row in one
+  // frame (or HDR level): B's prediction, the table at the actual Vref, and
+  // column 13's leak. Computed for the row's first cell; cacheStamp_ moves on
+  // at every frame, HDR level and tracker slot, so nothing outlives the frame.
+  struct RowCache {
+    uint32_t stamp = 0;
+    float baseMv = 0.0f;
+    float actualMv = 0.0f;
+    bool haveB = false;
+    BPrediction bp;
+    bool tableOk = false;
+    float b = 0.0f;
+    float c = 0.0f;
+    uint32_t leakStamp = 0;
+    float leakAt = 0.0f;
+    float leakV13 = 0.0f;
+    float leakB = 0.0f;
+    bool leakOk = false;
+    float b13 = 0.0f;
+    float c13 = 0.0f;
+    float leak = 0.0f;  // at the frame's Vref; a re-read scales it
+  };
   float adaptiveValue(size_t row, uint8_t colPin, float rawMv, float baseMv, float actualMv, bool reread,
                       CellStatus& status);
   // The DAC to baseMv's code plus offset codes, unless it is there already.
@@ -230,6 +252,8 @@ class RangeCompensator {
   bool adcLinOn_ = true;
   bool liveBOn_ = false;
   LiveBShift liveB_[kRows] = {};
+  RowCache rowCache_[kRows] = {};
+  uint32_t cacheStamp_ = 1;
   float vrefMv_ = 330.0f;
   float rfb_[kRows] = {0};
   float offset_[kRows] = {0};

@@ -583,6 +583,7 @@ void RangeCompensator::beginFrame(size_t rows, size_t cols, bool capture) {
   // Adaptive readout: the frame at its dither offset (written at the end of
   // the last frame, so normally already settled), read at the Vref it is.
   frameAdaptive_ = adaptiveActive() && rows * cols <= kCellStatusMaxCells;
+  ++cacheStamp_;
   frameInvalid_ = false;
   frameHasStatus_ = false;
   memset(frameStatus_, 0, sizeof(frameStatus_));
@@ -735,6 +736,7 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
     // The level is dithered by the frame's own offset.
     written = writeDither(static_cast<uint16_t>(mv + 0.5f), frameOffset_, kVrefSettleUs);
     hdrActualMv_ = dacActualMv_;
+    ++cacheStamp_;
     if (!written) {
       frameInvalid_ = true;
     }
@@ -1025,8 +1027,19 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
   const bool lin = rowLin(row);
   const float* off = lin ? calOffLin_[row] : calOff_[row];
   const float* on = lin ? calOnLin_[row] : calOn_[row];
-  BPrediction bp;
-  const bool haveB = predictB(row, baseMv, actualMv, bp);
+  // Per row and frame: B's prediction and the table at the actual Vref (the
+  // fit only changes in a tracker slot, between frames).
+  RowCache& rc = rowCache_[row];
+  if (rc.stamp != cacheStamp_ || rc.baseMv != baseMv || rc.actualMv != actualMv) {
+    rc.stamp = cacheStamp_;
+    rc.baseMv = baseMv;
+    rc.actualMv = actualMv;
+    rc.bp = BPrediction();
+    rc.haveB = predictB(row, baseMv, actualMv, rc.bp);
+    rc.tableOk = calTableAt(actualMv, calPointsMv_, off, on, calPoints_, rc.b, rc.c);
+  }
+  const BPrediction& bp = rc.bp;
+  const bool haveB = rc.haveB;
   if (colPin == kLeakColumnPin && !reread) {
     // Column 13 itself: kept for the leak of this row's later cells, with
     // the B and Vref it was read at.
@@ -1040,24 +1053,35 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
   }
   float v = lin ? adcLinearMv(rawMv, adcLin_[row]) : rawMv;
   if (colPin != kLeakColumnPin && leakComp_ && leakValid_[row]) {
-    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
-    float b13 = 0.0f, c13 = 0.0f;
-    if (calTableAt(leakActualMv_[row], calPointsMv_, off, on, calPoints_, b13, c13)) {
-      float leak = leakFromTableMv(v13, leakActualMv_[row], calPointsMv_, off, on, calPoints_, kLeakResistorOhm,
-                                   leakBMv_[row] - b13);
-      if (reread) {
-        float b1 = 0.0f, c1 = 0.0f;
-        if (calTableAt(actualMv, calPointsMv_, off, on, calPoints_, b1, c1) && c13 - b13 > 0.0f) {
-          leak *= (c1 - b1) / (c13 - b13);
-        }
+    // Column 13's leak, the same for the row's every cell after it.
+    if (rc.leakStamp != cacheStamp_ || rc.leakAt != leakActualMv_[row] || rc.leakV13 != leakV13_[row] ||
+        rc.leakB != leakBMv_[row]) {
+      rc.leakStamp = cacheStamp_;
+      rc.leakAt = leakActualMv_[row];
+      rc.leakV13 = leakV13_[row];
+      rc.leakB = leakBMv_[row];
+      rc.b13 = 0.0f;
+      rc.c13 = 0.0f;
+      rc.leakOk = calTableAt(rc.leakAt, calPointsMv_, off, on, calPoints_, rc.b13, rc.c13);
+      if (rc.leakOk) {
+        const float v13 = lin ? adcLinearMv(rc.leakV13, adcLin_[row]) : rc.leakV13;
+        rc.leak = leakFromTableMv(v13, rc.leakAt, calPointsMv_, off, on, calPoints_, kLeakResistorOhm,
+                                  rc.leakB - rc.b13);
+      }
+    }
+    if (rc.leakOk) {
+      float leak = rc.leak;
+      if (reread && rc.tableOk && rc.c13 - rc.b13 > 0.0f) {
+        leak *= (rc.c - rc.b) / (rc.c13 - rc.b13);
       }
       v -= leak;
     }
   }
-  float b = 0.0f, c = 0.0f;
-  if (!calTableAt(actualMv, calPointsMv_, off, on, calPoints_, b, c)) {
+  if (!rc.tableOk) {
     return 0.0f;
   }
+  const float b = rc.b;
+  const float c = rc.c;
   float signal = v - bp.bMv;
   if (readoutCfg_.localSlope) {
     const float a = signal < 0.0f ? -signal : signal;
@@ -1287,6 +1311,7 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
   }
   // The cost estimate: up at once, down slowly (a slot to another gear costs more).
   trackerCostEstUs_ = us > trackerCostEstUs_ ? us : trackerCostEstUs_ - (trackerCostEstUs_ - us) / 32;
+  ++cacheStamp_;  // the fits moved: no cached prediction outlives this slot
   ++trackerSlots_;
   if (forced) {
     ++trackerForced_;

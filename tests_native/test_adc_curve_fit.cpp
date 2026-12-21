@@ -1,3 +1,4 @@
+#include <cmath>
 // AdcCurveFit: IDF's ESP32-S3 curve-fitting calibration without its uint64
 // overflow (the 4983 mV a saturated ADC2 row read on a v1.5.F).
 #include <cstdio>
@@ -123,6 +124,31 @@ int main() {
       }
     }
     expect(close, "fine within IDF's rounding band of the whole-mV curve");
+    // The single-precision curve against the same polynomial in double (the
+    // v2.12.0-beta.2 implementation): the same function, to well under 0.001 mV.
+    double worst = 0.0;
+    for (int u = 0; u < 2; ++u) {
+      const Unit unit = u == 0 ? Unit::Adc1 : Unit::Adc2;
+      const double k1[5][3] = {{644403418269478.0, 1e15, -1}, {644334888647536.0, 1e16, -1}, {1297891447611.0, 1e16, 1},
+                               {70769718.0, 1e15, -1}, {13515.0, 1e15, 1}};
+      const double k2[5][3] = {{12247719764336924.0, 1e16, 1}, {755717904943462.0, 1e16, -1},
+                               {1478791187119.0, 1e16, 1}, {79672528.0, 1e15, -1}, {15038.0, 1e15, 1}};
+      const double(*k)[3] = u == 0 ? k1 : k2;
+      for (uint32_t digi = 900; digi <= 1150; digi += 5) {
+        for (int raw = 1; raw <= 4095; ++raw) {
+          const double v = raw * 850.0 / digi;
+          double err = 0.0, x = 1.0;
+          for (int i = 0; i < 5; ++i) {
+            if (i > 0) x *= v;
+            err += x * k[i][0] / k[i][1] * k[i][2];
+          }
+          const double d = std::fabs(static_cast<double>(rawToMvFine(unit, digi, raw)) - (v - err));
+          if (d > worst) worst = d;
+        }
+      }
+    }
+    std::printf("fine: float vs double worst %.6f mV\n", worst);
+    expect(worst < 0.002, "fine in single precision = the double curve to 0.002 mV");
     expect(rising, "fine rises by an even step every code");
     expect(rawToMvFine(Unit::Adc1, 0, 100) == 0.0f, "fine: no calibration point -> 0");
   }

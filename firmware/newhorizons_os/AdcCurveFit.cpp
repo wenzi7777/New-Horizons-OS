@@ -36,6 +36,16 @@ constexpr Term kAdc2Atten3[kTermCount] = {
 
 // floor(variable * coeff / divisor): exact in uint64 when the product fits
 // (IDF's own arithmetic), in double only when it would not.
+constexpr float fineCoeff(const Term& t) {
+  return static_cast<float>(static_cast<double>(t.coeff) / static_cast<double>(t.divisor) * t.sign);
+}
+
+// rawToMvFine's polynomial: coeff / divisor * sign of each term, as floats.
+constexpr float kAdc1Fine[kTermCount] = {fineCoeff(kAdc1Atten3[0]), fineCoeff(kAdc1Atten3[1]), fineCoeff(kAdc1Atten3[2]),
+                                         fineCoeff(kAdc1Atten3[3]), fineCoeff(kAdc1Atten3[4])};
+constexpr float kAdc2Fine[kTermCount] = {fineCoeff(kAdc2Atten3[0]), fineCoeff(kAdc2Atten3[1]), fineCoeff(kAdc2Atten3[2]),
+                                         fineCoeff(kAdc2Atten3[3]), fineCoeff(kAdc2Atten3[4])};
+
 uint64_t termValue(uint64_t variable, const Term& term) {
   if (term.coeff == 0 || variable <= std::numeric_limits<uint64_t>::max() / term.coeff) {
     return variable * term.coeff / term.divisor;
@@ -79,17 +89,14 @@ float rawToMvFine(Unit unit, uint32_t calDigi, int raw) {
   if (raw > kMaxRaw) {
     raw = kMaxRaw;
   }
-  const double v = static_cast<double>(raw) * static_cast<double>(kCalVoltageMv) / static_cast<double>(calDigi);
-  const Term* terms = unit == Unit::Adc1 ? kAdc1Atten3 : kAdc2Atten3;
-  double error = 0.0;
-  double variable = 1.0;
-  for (int i = 0; i < kTermCount; ++i) {
-    if (i > 0) {
-      variable *= v;
-    }
-    error += variable * static_cast<double>(terms[i].coeff) / static_cast<double>(terms[i].divisor) * terms[i].sign;
-  }
-  return static_cast<float>(v - error);
+  // Single precision on purpose: the S3's FPU has no double, and the double
+  // version (one software division per term) cost 2.6 ms a 14x10 frame. The
+  // coefficients are IDF's fixed constants, folded at compile time; against
+  // the double curve this differs by under 0.001 mV (tests_native).
+  const float v = static_cast<float>(raw) * (static_cast<float>(kCalVoltageMv) / static_cast<float>(calDigi));
+  const float* c = unit == Unit::Adc1 ? kAdc1Fine : kAdc2Fine;
+  const float error = c[0] + v * (c[1] + v * (c[2] + v * (c[3] + v * c[4])));
+  return v - error;
 }
 
 }  // namespace adc_curve
