@@ -535,9 +535,10 @@ void testLiveB() {
 }
 
 void testAdaptiveReadout() {
-  // Dither: a triangle 0 -> +10 -> -10 -> 0, one code a step, period 40, mean 0.
+  // Dither: a triangle 0 -> +32 -> -32 -> 0, one code a step, period 128, mean 0.
+  assert(kDitherAmplitudeCodes == 32);
   int sum = 0;
-  for (uint32_t i = 0; i < 40; ++i) {
+  for (uint32_t i = 0; i < 128; ++i) {
     const int o = ditherOffsetCodes(i);
     const int next = ditherOffsetCodes(i + 1);
     assert(o >= -kDitherAmplitudeCodes && o <= kDitherAmplitudeCodes);
@@ -545,8 +546,9 @@ void testAdaptiveReadout() {
     sum += o;
   }
   assert(sum == 0);
-  assert(ditherOffsetCodes(0) == 0 && ditherOffsetCodes(10) == 10 && ditherOffsetCodes(30) == -10);
-  assert(ditherOffsetCodes(40) == 0 && ditherOffsetCodes(41) == 1);
+  assert(ditherOffsetCodes(0) == 0 && ditherOffsetCodes(32) == 32 && ditherOffsetCodes(96) == -32);
+  assert(ditherOffsetCodes(128) == 0 && ditherOffsetCodes(129) == 1);
+  assert(ditherOffsetCodes(30, 10) == -10 && ditherOffsetCodes(40, 10) == 0);
   assert(ditherOffsetCodes(5, 0) == 0);
 
   // De-dithered: as if read at the base Vref.
@@ -554,15 +556,15 @@ void testAdaptiveReadout() {
   assert(deditherMv(5.0f, 1000.0f, 0.0f) == 5.0f);
 
   // Local slope: divided by k below 4 mV, blended to the dither's amplitude
-  // (8.06 mV), untouched above: k is only known over the span the dither moves B.
-  assert(near(kSlopeBlendHiMv, 8.0566f, 1e-3f));
+  // (25.8 mV), untouched above: k is only known over the span the dither moves B.
+  assert(near(kSlopeBlendHiMv, 25.78f, 1e-2f));
   assert(near(localSlopeSignalMv(3.0f, 1.25f), 2.4f, 1e-5f));
   {
-    const float a = 6.0f, w = (kSlopeBlendHiMv - a) / (kSlopeBlendHiMv - kSlopeBlendLoMv);
+    const float a = 15.0f, w = (kSlopeBlendHiMv - a) / (kSlopeBlendHiMv - kSlopeBlendLoMv);
     assert(near(localSlopeSignalMv(a, 1.25f), w * a / 1.25f + (1.0f - w) * a, 1e-4f));
   }
-  assert(localSlopeSignalMv(10.0f, 1.25f) == 10.0f);
-  assert(localSlopeSignalMv(30.0f, 1.25f) == 30.0f);  // beta.4 divided this one by k (w 0.71)
+  assert(localSlopeSignalMv(30.0f, 1.25f) == 30.0f);
+  assert(localSlopeSignalMv(60.0f, 1.25f) == 60.0f);  // beta.4 divided this one by k (w 0.08)
   assert(near(localSlopeSignalMv(-3.0f, 1.25f), -2.4f, 1e-5f));
   assert(localSlopeSignalMv(3.0f, 2.0f) == 3.0f);  // an implausible k is not used
 

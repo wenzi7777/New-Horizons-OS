@@ -333,8 +333,13 @@ struct LiveBShift {
 
 // The DAC's millivolts per code (MCP4725 from the 3.3 V rail).
 static constexpr float kDacMvPerCode = 3300.0f / 4096.0f;
-// +-10 codes = +-8.06 mV; a triangle 0 -> +A -> -A -> 0 of 4A steps.
-static constexpr int8_t kDitherAmplitudeCodes = 10;
+// +-32 codes = +-25.8 mV; a triangle 0 -> +A -> -A -> 0 of 4A steps. The span
+// (64 codes, 51.6 mV) is one period of the ESP32-S3 ADC's nonlinearity, which
+// repeats every 64 ADC codes (~50 mV): B and B + signal sit at different
+// places in that period, and only a dither over a whole one averages both
+// alike. At +-10 codes (until v2.12.0-beta.5) a 1M cell read -7..+13 % off
+// depending on where its Vref put it (16D4 Vref sweep, 2026-12-22).
+static constexpr int8_t kDitherAmplitudeCodes = 32;
 // A one-code step needs < 0.05 LSB left of 0.8 mV: 4 tau of the 100 us Vref filter.
 static constexpr uint32_t kDitherSettleUs = 400;
 int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude = kDitherAmplitudeCodes);

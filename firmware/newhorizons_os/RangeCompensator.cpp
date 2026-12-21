@@ -85,8 +85,9 @@ constexpr uint8_t kReadoutVersion = 1;
 // The tracker reads each row this many times and keeps the median (a single
 // read now and then lands several mV low).
 constexpr int kTrackerReads = 3;
-// A slot that stays on the frame's gear moves the DAC up to 2 x 10 codes.
-constexpr uint32_t kTrackerSameGearSettleUs = 600;
+// A slot that stays on the frame's gear moves the DAC up to 2 x 32 codes
+// (51.6 mV): 8 tau of the 100 us Vref filter leaves 0.02 mV.
+constexpr uint32_t kTrackerSameGearSettleUs = 800;
 float median3(float* v, int n) {
   if (n <= 1) {
     return v[0];

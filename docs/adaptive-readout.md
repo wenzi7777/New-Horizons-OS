@@ -35,7 +35,15 @@ their mean (a dither) +13 %; the mean divided by the local slope −3.4 %. At
 ## What it does
 
 - **Dither.** Each frame's Vref is the gear's DAC code plus an offset that
-  walks a triangle 0 → +10 → −10 → 0 codes (±8.06 mV), one code a frame. Every
+  walks a triangle 0 → +32 → −32 → 0 codes (±25.8 mV), one code a frame
+  (128 frames a cycle, about 2 s at 60 fps). The span, 64 codes, is one
+  period of the ESP32-S3 ADC's nonlinearity, which repeats every 64 ADC codes
+  (about 50 mV): a cell's B and B + signal sit at different places in that
+  period, and only a dither over a whole one averages both alike. At ±10 codes
+  (until v2.12.0-beta.5) a 1M cell read −7…+13 % off depending on where its
+  Vref put it (16D4, 2026-12-22); a single frame still carries that ripple,
+  so an accurate value is a mean over a whole cycle (matrix_sample's 2 s is
+  one). Every
   HDR re-read level of the frame takes the same offset. The next frame's
   offset is written at the end of a frame (one code: 400 µs to settle against
   the 100 µs Vref filter), so the scan itself waits for nothing. Each cell's
@@ -43,7 +51,7 @@ their mean (a dither) +13 %; the mean divided by the local slope −3.4 %. At
   unrounded value), never at the nominal one.
 - **Background baseline tracker.** In the idle time after a frame, one slot:
   the DAC to a gear plus a tracker offset (its own triangle, 7 codes a visit),
-  settle (600 µs on the frame's gear, 1 ms on another), each row read 3 times
+  settle (800 µs on the frame's gear, 1 ms on another), each row read 3 times
   with no column driven (median), then the DAC back to the next frame's Vref.
   Per row and gear it keeps an exponentially weighted fit (time constant
   3 s, whatever the read rate; at least ≈16 reads when reads are sparse)
@@ -55,14 +63,14 @@ their mean (a dither) +13 %; the mean divided by the local slope −3.4 %. At
   off-grid manual Vref gets an extra entry of its own).
 - **A cell:** `B = table_B(gear) + b0 + k · x(actual Vref)`; signal = reading
   − B (after `adc_lin` and leak compensation, as before); below 4 mV the
-  signal is divided by k, between 4 mV and the dither's amplitude (8.06 mV)
+  signal is divided by k, between 4 mV and the dither's amplitude (25.8 mV)
   the weight of 1/k falls linearly, above it k is not used (`adc_lin` covers
   that scale). k is the ADC's slope over the few mV the dither moves B, so it
   says nothing about a larger signal: until v2.12.0-beta.4 it was applied up
   to 64 mV and biased 20–60 mV signals by ±8–18 % (470k–1M at 550–1000 mV,
   2026-12-22). Then G = signal / (C − B) at the actual Vref, as before.
 - **At the Vref ceiling** (the limit, or the strap guard's) the dither is not
-  clipped: the whole ±10-code triangle moves down so it fits (likewise up at
+  clipped: the whole ±32-code triangle moves down so it fits (likewise up at
   the floor). Clipped, the top gear only had offsets on one side, too little
   spread for k, and every small signal there read invalid (1M–4.7M at
   2000 mV, beta.4).
