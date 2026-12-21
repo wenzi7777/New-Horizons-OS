@@ -45,7 +45,8 @@ their mean (a dither) +13 %; the mean divided by the local slope −3.4 %. At
   the DAC to a gear plus a tracker offset (its own triangle, 7 codes a visit),
   settle (600 µs on the frame's gear, 1 ms on another), each row read 3 times
   with no column driven (median), then the DAC back to the next frame's Vref.
-  Per row and gear it keeps an exponentially weighted fit (≈64 reads)
+  Per row and gear it keeps an exponentially weighted fit (time constant
+  3 s, whatever the read rate; at least ≈16 reads when reads are sparse)
   `B_read = b0 + k · x`, x being the true change of B the DAC offset made
   (the offset times the table's dB/dVref there). b0 is live B (relative to
   the table's), k the ADC's local slope. In auto range every other slot goes
@@ -78,7 +79,15 @@ the `cell_status` TLV (spec/PROTOCOL.md 3.1) and into the recordings'
 `cell_status` column; a frame without the TLV is all ok.
 
 The tracker never takes a frame's time on its own: a slot runs only when it
-ends (with its settle) before the next frame is due. Only when a fit is half
+ends (with its settle) before the next frame is due, and only as often as the
+pacer allows. The pacer (v2.12.0-beta.3 on 16D4: a slot nearly every frame
+pushed the next frame late, 59 → 57 fps, because the cost check missed the
+loop's other work) judges each slot by its effect: the next frame's start
+lateness against that of frames after no slot. Within 0.3 ms: the gap between
+slots shrinks by a frame; later: it doubles (up to 64 frames). One frame in 8
+goes without a slot to keep that reference measured. So the tracker takes as
+many slots as leave the frame rate where it would be without it (a 60 fps
+target that runs at 59 stays at 59). Only when a fit is half
 way to `max_age_ms` (or not filled) may it delay the next frame, and then only
 so far that frames still start at least `fps_floor` (default 45) times a
 second. If even that does not fit, the slot is skipped and counted; the fits
@@ -97,7 +106,8 @@ table and a reboot all empty the tracker.
 (`dither_offset_codes`, `frame_vref_actual_mv`); frame start-to-start time
 (`frame_period_us`, `frame_period_max_us`, `floor_misses`); the tracker
 (`tracker_slots`, `_forced`, `_skips`, `_fails`, `_last_us`, `_max_us`,
-`_cost_us`, `_sum_ms`); cell counts since boot (`invalid_frames`,
+`_cost_us`, `_sum_ms`; the pacer's `tracker_gap`, `_backoffs`,
+`_usual_late_us`); cell counts since boot (`invalid_frames`,
 `invalid_cells`, `under_cells`, `over_cells`); per row at the current Vref
 `live_b_shift_mv`, `local_slope_k`, `baseline_age_ms`.
 

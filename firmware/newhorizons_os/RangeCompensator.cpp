@@ -954,6 +954,7 @@ void RangeCompensator::resetTracker() {
   if (tracker_ != nullptr) {
     memset(tracker_, 0, sizeof(Tracker));
   }
+  pacer_.reset();
   dacValid_ = false;
 }
 
@@ -1551,6 +1552,9 @@ String RangeCompensator::statusJson() const {
     jsonUnsignedField(ro, "tracker_last_us", trackerLastUs_, rf);
     jsonUnsignedField(ro, "tracker_max_us", trackerMaxUs_, rf);
     jsonUnsignedField(ro, "tracker_cost_us", trackerCostUs(), rf);
+    jsonUnsignedField(ro, "tracker_gap", pacer_.gap, rf);
+    jsonUnsignedField(ro, "tracker_backoffs", pacer_.backoffs, rf);
+    jsonUnsignedField(ro, "tracker_usual_late_us", static_cast<uint32_t>(pacer_.usualLateUs + 0.5f), rf);
     jsonUnsignedField(ro, "tracker_sum_ms", static_cast<uint32_t>(trackerSumUs_ / 1000), rf);
     jsonUnsignedField(ro, "invalid_frames", invalidFrames_, rf);
     jsonUnsignedField(ro, "invalid_cells", invalidCells_, rf);

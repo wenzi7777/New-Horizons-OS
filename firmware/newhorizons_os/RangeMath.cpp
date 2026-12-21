@@ -570,7 +570,18 @@ void BaselineFit::reset() {
 }
 
 void BaselineFit::add(float x, float yRel, uint32_t nowMs) {
-  const float lambda = 1.0f - 1.0f / kFitWindow;
+  // Time-weighted: the old sums fade by exp(-dt / tau), but never below the
+  // weight that keeps about kFitMinWindow reads.
+  float lambda = 0.0f;
+  if (n > 0) {
+    const int32_t d = static_cast<int32_t>(nowMs - lastMs);
+    const float dt = d > 0 ? static_cast<float>(d) : 0.0f;
+    lambda = expf(-dt / kFitTauMs);
+    const float floorLambda = 1.0f - 1.0f / kFitMinWindow;
+    if (lambda < floorLambda) {
+      lambda = floorLambda;
+    }
+  }
   sw = lambda * sw + 1.0f;
   sx = lambda * sx + x;
   sy = lambda * sy + yRel;
@@ -609,6 +620,46 @@ bool BaselineFit::intercept(float& b0Rel) const {
   // With a slope: the line at x = 0; without (no spread yet): the mean.
   b0Rel = slope(k) ? my - k * (sx / sw) : my;
   return true;
+}
+
+bool TrackerPacer::allows() const {
+  if (sinceProbe + 1 >= kPacerProbeFrames) {
+    return false;  // this frame's successor measures the usual lateness
+  }
+  return sinceSlot + 1 >= gap;
+}
+
+void TrackerPacer::noteFrameStart(uint32_t lateUs, bool afterVoluntarySlot, bool afterForcedSlot) {
+  const float late = static_cast<float>(lateUs > kPacerLateClampUs ? kPacerLateClampUs : lateUs);
+  if (afterVoluntarySlot) {
+    sinceSlot = 0;
+    if (sinceProbe < 0xFFFF) {
+      ++sinceProbe;
+    }
+    if (usualKnown && late > usualLateUs + static_cast<float>(kPacerMarginUs)) {
+      gap = gap >= kPacerMaxGap / 2 ? kPacerMaxGap : static_cast<uint16_t>(gap * 2);
+      ++backoffs;
+    } else if (usualKnown && gap > 1) {
+      --gap;
+    }
+    return;
+  }
+  if (sinceSlot < 0xFFFF) {
+    ++sinceSlot;
+  }
+  if (afterForcedSlot) {
+    if (sinceProbe < 0xFFFF) {
+      ++sinceProbe;
+    }
+    return;  // not judged, and not a sample of the usual either
+  }
+  sinceProbe = 0;
+  if (!usualKnown) {
+    usualLateUs = late;
+    usualKnown = true;
+  } else {
+    usualLateUs += (late - usualLateUs) / 16.0f;
+  }
 }
 
 size_t encodeCellStatusTlv(uint8_t flags, const uint8_t* codes, size_t cells, uint8_t* out, size_t capacity) {

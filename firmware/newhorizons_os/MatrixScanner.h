@@ -237,6 +237,7 @@ class MatrixScanner {
   uint32_t lastScanStartUs_ = 0;
   uint32_t trackerDoneSeq_ = 0;
   uint32_t trackerSkipSeq_ = 0;
+  bool trackerDoneForced_ = false;
   FilterConfig filterConfig_;
   SensorFilterState filterStates_[kMaxSensors];
   Calibration* calibration_ = nullptr;

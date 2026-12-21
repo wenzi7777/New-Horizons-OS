@@ -119,8 +119,12 @@ void MatrixScanner::serviceTracker() {
   // Free: done before the next frame is due. Otherwise only when a row/gear is
   // getting old, and only as far as the fps floor allows.
   const bool fits = nextScanDueUs_ != 0 && static_cast<int32_t>(nextScanDueUs_ - now) >= static_cast<int32_t>(cost);
+  // The pacer (RangeMath TrackerPacer) spaces voluntary slots by what they
+  // did to the next frame's start; the cost estimate alone missed the loop's
+  // other work, and a slot every frame pushed frames late (2026-12-21, 16D4).
+  const bool paced = range_->trackerPacerAllows();
   bool forced = false;
-  if (!fits) {
+  if (!fits || !paced) {
     const uint8_t floorFps = range_->readout().fpsFloor;
     const uint32_t deadline = lastScanStartUs_ + 1000000UL / (floorFps > 0 ? floorFps : 1);
     // The floor is frame start to frame start: the next one may begin no later
@@ -128,7 +132,7 @@ void MatrixScanner::serviceTracker() {
     if (range_->trackerStarving(millis()) && static_cast<int32_t>(deadline - now) >= static_cast<int32_t>(cost)) {
       forced = true;
     } else {
-      if (trackerSkipSeq_ != frameSeq_) {
+      if (!fits && trackerSkipSeq_ != frameSeq_) {  // wanted, but no time (pacing is not a skip)
         trackerSkipSeq_ = frameSeq_;
         range_->trackerSkipped();
       }
@@ -139,6 +143,7 @@ void MatrixScanner::serviceTracker() {
   delayMicroseconds(settleUs_);
   range_->trackerSlot(&MatrixScanner::trackerRead, this, rowCount_, forced);
   trackerDoneSeq_ = frameSeq_;
+  trackerDoneForced_ = forced;
 }
 
 void MatrixScanner::readLiveB(float vrefMv) {
@@ -488,6 +493,11 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   if (nextScanDueUs_ != 0) {
     const int32_t lateUs = static_cast<int32_t>(scanStartUs - nextScanDueUs_);
     startLateness_.record(lateUs > 0 ? static_cast<uint32_t>(lateUs) : 0, scanStartUs);
+    if (range_) {
+      const bool afterSlot = trackerDoneSeq_ == frameSeq_ && frameSeq_ != 0;
+      range_->noteTrackerFrameStart(lateUs > 0 ? static_cast<uint32_t>(lateUs) : 0, afterSlot && !trackerDoneForced_,
+                                    afterSlot && trackerDoneForced_);
+    }
   }
   frame.seq = ++frameSeq_;
   frame.timestampUs = esp_timer_get_time();

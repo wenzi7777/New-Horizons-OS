@@ -356,9 +356,14 @@ float localSlopeSignalMv(float signalMv, float k);
 float calTableSlope(float vrefMv, const float* pointsMv, const float* offMv, size_t count);
 
 // One row at one gear: B readings (y) against the true change of B their DAC
-// offset made (x, mV), as exponentially weighted sums over about kFitWindow
-// reads. y is kept relative to yRef (the table's B) so float sums stay exact.
-static constexpr float kFitWindow = 64.0f;
+// offset made (x, mV), as exponentially weighted sums with a time constant of
+// kFitTauMs: how fast live B follows does not depend on how often the tracker
+// gets to read (which follows the load, TrackerPacer). When reads come slower
+// than kFitTauMs / kFitMinWindow apart, the weight keeps about kFitMinWindow
+// reads instead, so a starved fit is slower rather than noisier.
+// y is kept relative to yRef (the table's B) so float sums stay exact.
+static constexpr float kFitTauMs = 3000.0f;
+static constexpr float kFitMinWindow = 16.0f;
 static constexpr uint16_t kFitMinReads = 16;
 // Below this spread of x (mV, standard deviation) the slope is not known.
 static constexpr float kFitMinSpreadMv = 3.0f;
@@ -381,6 +386,31 @@ struct BaselineFit {
     const int32_t d = static_cast<int32_t>(nowMs - lastMs);
     return d < 0 ? 0 : static_cast<uint32_t>(d);
   }
+};
+
+// How often the tracker may take a voluntary slot (one that fits before the
+// next frame is due), judged by its effect: the lateness of the frame that
+// starts after a slot against that of frames after none. A slot that left the
+// next frame no later than usual (within kPacerMarginUs) shortens the gap by
+// one frame; one that made it later doubles it (AIMD). Every kPacerProbeFrames
+// frames one frame goes without a slot so "usual" stays measured. Forced
+// slots (a fit about to expire) are not judged: they may delay by design.
+static constexpr uint32_t kPacerMarginUs = 300;
+static constexpr uint16_t kPacerMaxGap = 64;
+static constexpr uint16_t kPacerProbeFrames = 8;
+static constexpr uint32_t kPacerLateClampUs = 5000;  // one long stall does not move "usual"
+struct TrackerPacer {
+  uint16_t gap = 1;            // frames from one voluntary slot to the next (1 = every frame)
+  uint16_t sinceSlot = 0;      // frames started since the last voluntary slot
+  uint16_t sinceProbe = 0;     // frames since the last one read without a slot before it
+  float usualLateUs = 0.0f;    // mean lateness of frames after no slot
+  bool usualKnown = false;
+  uint32_t backoffs = 0;
+  void reset() { *this = TrackerPacer(); }
+  // May a voluntary slot run after the frame that just ended?
+  bool allows() const;
+  // At a frame's start: how late it began, and what ran before it.
+  void noteFrameStart(uint32_t lateUs, bool afterVoluntarySlot, bool afterForcedSlot);
 };
 
 // What a cell's value in a frame is (the cell_status TLV, wire.json).

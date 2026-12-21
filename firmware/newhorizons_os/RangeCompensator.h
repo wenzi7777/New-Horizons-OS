@@ -93,6 +93,13 @@ class RangeCompensator {
   bool trackerStarving(uint32_t nowMs) const;
   void trackerSlot(TrackerReadFn read, void* ctx, size_t rows, bool forced);
   void trackerSkipped() { ++trackerSkips_; }
+  // TrackerPacer: whether a voluntary slot may run now, and each frame's start.
+  bool trackerPacerAllows() const { return pacer_.allows(); }
+  void noteTrackerFrameStart(uint32_t lateUs, bool afterVoluntarySlot, bool afterForcedSlot) {
+    if (adaptiveActive()) {
+      pacer_.noteFrameStart(lateUs, afterVoluntarySlot, afterForcedSlot);
+    }
+  }
   // The frame's duration (MatrixScanner, after each frame), for the floor check.
   void noteFrameUs(uint32_t us);
   // matrix_sample: one captured frame between these (the dither and the
@@ -253,6 +260,7 @@ class RangeCompensator {
   bool liveBOn_ = false;
   LiveBShift liveB_[kRows] = {};
   RowCache rowCache_[kRows] = {};
+  TrackerPacer pacer_;
   uint32_t cacheStamp_ = 1;
   float vrefMv_ = 330.0f;
   float rfb_[kRows] = {0};

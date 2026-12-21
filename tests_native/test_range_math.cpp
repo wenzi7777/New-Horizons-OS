@@ -575,22 +575,88 @@ void testAdaptiveReadout() {
   assert(!f.intercept(b0) && !f.slope(k) && f.ageMs(100) == 0xFFFFFFFFUL);
   for (uint32_t i = 0; i < 15; ++i) {
     const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
-    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + i);
+    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + 20 * i);
   }
   assert(!f.filled() && !f.intercept(b0));
   for (uint32_t i = 15; i < 200; ++i) {
     const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
-    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + i);
+    f.add(x, 1.5f + 1.17f * x + ((i & 1) ? 0.4f : -0.4f), 1000 + 20 * i);
   }
   assert(f.filled() && f.slope(k) && near(k, 1.17f, 0.02f));
   assert(f.intercept(b0) && near(b0, 1.5f, 0.1f));
-  assert(f.ageMs(1199) == 0 && f.ageMs(1500) == 301 && f.ageMs(1100) == 0);  // never negative
+  assert(f.ageMs(4980) == 0 && f.ageMs(5281) == 301 && f.ageMs(4000) == 0);  // never negative
   // B moves by +2 mV: the fit follows within a few windows.
   for (uint32_t i = 200; i < 600; ++i) {
     const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
-    f.add(x, 3.5f + 1.17f * x, 2000 + i);
+    f.add(x, 3.5f + 1.17f * x, 5000 + 50 * (i - 200));
   }
   assert(f.intercept(b0) && near(b0, 3.5f, 0.05f));
+  // The time constant does not depend on the read rate: 3 s after a +2 mV step
+  // of B, a fit read every 20 ms and one read every 100 ms have both moved
+  // about 1 - 1/e of the way (the slope term is the same in both).
+  {
+    auto stepAfter = [&](uint32_t everyMs) {
+      BaselineFit a;
+      a.reset();
+      uint32_t t = 0, i = 0;
+      for (; t < 30000; t += everyMs, ++i) {
+        const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+        a.add(x, 1.5f + 1.17f * x, t);
+      }
+      for (const uint32_t end = t + 3000; t < end; t += everyMs, ++i) {
+        const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+        a.add(x, 3.5f + 1.17f * x, t);
+      }
+      float bb = 0.0f;
+      a.intercept(bb);
+      return (bb - 1.5f) / 2.0f;
+    };
+    const float fast = stepAfter(20), slow = stepAfter(100);
+    assert(near(fast, 0.63f, 0.08f) && near(slow, 0.63f, 0.08f) && near(fast, slow, 0.06f));
+    // Starved (a read every 2 s, slower than tau / 16): about 16 reads, not 1.5.
+    BaselineFit z;
+    z.reset();
+    for (uint32_t i = 0; i < 100; ++i) {
+      const float x = ditherOffsetCodes(i * 7U) * kDacMvPerCode;
+      z.add(x, 1.5f + 1.17f * x, 2000 * i);
+    }
+    const float w = z.sw;
+    assert(near(w, kFitMinWindow, 0.5f));
+  }
+  // The pacer: a slot every frame while it costs nothing; back off when the
+  // next frame starts late; creep back; a probe frame every few.
+  {
+    TrackerPacer p;
+    p.reset();
+    assert(p.allows() && p.gap == 1);
+    p.noteFrameStart(100, false, false);  // first usual sample
+    int slots = 0;
+    for (int f = 0; f < 80; ++f) {
+      const bool slot = p.allows();
+      slots += slot ? 1 : 0;
+      p.noteFrameStart(slot ? 150 : 100, slot, false);  // +50 us: within the margin
+    }
+    assert(p.gap == 1 && slots >= 68 && slots < 80);  // probes take one frame in 8
+    // Every slot now makes the next frame 2 ms late: the gap doubles each time.
+    for (int f = 0; f < 200; ++f) {
+      const bool slot = p.allows();
+      p.noteFrameStart(slot ? 2100 : 100, slot, false);
+    }
+    assert(p.gap == kPacerMaxGap && p.backoffs >= 6);
+    // Load gone: the gap comes back one frame per harmless slot.
+    for (int f = 0; f < 4000; ++f) {
+      const bool slot = p.allows();
+      p.noteFrameStart(100, slot, false);
+    }
+    assert(p.gap == 1);
+    // A long stall does not drag "usual" up (clamped), and forced slots are not judged.
+    const float before = p.usualLateUs;
+    p.noteFrameStart(800000, false, false);
+    assert(p.usualLateUs < before + kPacerLateClampUs / 16.0f + 1.0f);
+    const uint16_t g = p.gap;
+    p.noteFrameStart(9000, false, true);
+    assert(p.gap == g);
+  }
   // No spread (dither off and one offset): no slope; the intercept is the mean.
   BaselineFit g;
   g.reset();
