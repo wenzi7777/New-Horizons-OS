@@ -12,6 +12,19 @@ namespace {
 
 bool near(float a, float b, float tol) { return std::fabs(a - b) <= tol; }
 
+void testSeriesCorrection() {
+  // A 330 ohm cell behind 25 ohm reads 1/355 ohm; taking 25 ohm off gives 1/330 back.
+  const float read = 1.0e6f / 355.0f;
+  assert(near(seriesCorrectedUs(read, 25.0f), 1.0e6f / 330.0f, 1e-2f));
+  assert(near(seriesCorrectedUs(1.0e6f / 10025.0f, 25.0f), 100.0f, 1e-3f));
+  assert(seriesCorrectedUs(read, 0.0f) == read);    // off
+  assert(seriesCorrectedUs(0.0f, 25.0f) == 0.0f);   // no signal stays none
+  assert(seriesCorrectedUs(-3.0f, 25.0f) == -3.0f);
+  // G x Rs at or past one half (R under ~Rs): left alone, not blown up.
+  assert(seriesCorrectedUs(20000.0f, 25.0f) == 20000.0f);
+  assert(seriesCorrectedUs(19000.0f, 25.0f) > 19000.0f);
+}
+
 void testRfbFromCalibration() {
   // Rfb 20k at Vref 330 mV: Vout = 330 * (1 + 20k/10k) = 990 mV.
   assert(near(rfbFromCalibration(990.0f, 330.0f), 20000.0f, 1.0f));
@@ -744,6 +757,7 @@ void testAdaptiveReadout() {
 }
 
 int main() {
+  testSeriesCorrection();
   testRfbFromCalibration();
   testConductance();
   testLeak();

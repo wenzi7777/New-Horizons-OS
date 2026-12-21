@@ -62,6 +62,11 @@ class RangeCompensator {
   bool leakCompensation() const { return leakComp_; }
   bool setMode(RangeMode mode);
   bool setLeakCompensation(bool on);
+  // The column's series resistance taken off conductance (RangeMath
+  // seriesCorrectedUs), 0..kColSeriesMaxOhm; persisted, board default
+  // NHOS_BOARD_COL_SERIES_OHM.
+  float colSeriesOhm() const { return colSeriesOhm_; }
+  bool setColSeriesOhm(float ohm);
   // ADC linearisation of conductance (RangeMath adcLinFromTable): on by default,
   // persisted; off only for comparison.
   bool adcLinearization() const { return adcLinOn_; }
@@ -261,6 +266,7 @@ class RangeCompensator {
   bool bypass_ = false;
   RangeMode mode_ = RangeMode::Raw;
   bool leakComp_ = true;
+  float colSeriesOhm_ = static_cast<float>(NHOS_BOARD_COL_SERIES_OHM);
   bool adcLinOn_ = true;
   bool liveBOn_ = false;
   LiveBShift liveB_[kRows] = {};
@@ -323,6 +329,9 @@ class RangeCompensator {
   uint32_t hdrColMask_ = 0;       // columns with cells to re-read at the coming level
   uint8_t hdrLevel_ = 0;          // levels begun this frame
   uint8_t hdrGear_ = 0;           // the level's gear
+  // When each gear last served as an HDR level (millis, 0 = never): the
+  // tracker keeps those gears' B fresh before the round robin over the rest.
+  uint32_t hdrGearUsedMs_[kCalTableMaxPoints] = {};
   float hdrVrefMv_ = 0.0f;
   uint16_t hdrLevelMv_[2] = {0, 0};
   uint8_t frameLevels_ = 0;       // levels this frame used (range_cells)

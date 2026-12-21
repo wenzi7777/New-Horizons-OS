@@ -1025,6 +1025,12 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
       restoreSafeVref();
     }
   }
+  if (request.indexOf("\"col_series_ohm\"") >= 0) {
+    const float ohm = extractFloat(request, "col_series_ohm", -1.0f);
+    if (!range_->setColSeriesOhm(ohm)) {
+      return error(cmd, "col_series_ohm_invalid");
+    }
+  }
   if (request.indexOf("\"leak_comp\"") >= 0) {
     range_->setLeakCompensation(extractBool(request, "leak_comp", range_->leakCompensation()));
   }

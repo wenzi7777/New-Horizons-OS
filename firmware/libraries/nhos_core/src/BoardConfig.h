@@ -100,6 +100,10 @@
 // does not see it. Measured on A6DC with a 1k cell: ~62 ohm -> ~47 ohm, and
 // GPIO18 (D1), ~37 ohm weaker than the others at the default, then matches.
 #define NHOS_BOARD_COL_DRIVE_CAP 3
+// What is left of that on-resistance (plus the FPC and contacts), taken off
+// every conductance reading (set_range col_series_ohm, persisted). A6DC
+// 2026-12-22, 270 ohm-10k at 100-200 mV: 23-31 ohm.
+#define NHOS_BOARD_COL_SERIES_OHM 25
 // Apps may reach the exposed I2C bus (FPC2.16 SDA / FPC2.17 SCL, shared with
 // the board's own chips, which apps are denied: AppContract.h kVmI2cDenied)
 // and UART0 (FPC1.17 TX = GPIO43, FPC1.16 RX = GPIO44; free, the console
@@ -209,6 +213,9 @@
 #endif
 #ifndef NHOS_BOARD_COL_DRIVE_CAP
 #define NHOS_BOARD_COL_DRIVE_CAP -1  // leave the core's default
+#endif
+#ifndef NHOS_BOARD_COL_SERIES_OHM
+#define NHOS_BOARD_COL_SERIES_OHM 0
 #endif
 #ifndef NHOS_BOARD_HAS_DAC_VREF
 #define NHOS_BOARD_HAS_DAC_VREF 0

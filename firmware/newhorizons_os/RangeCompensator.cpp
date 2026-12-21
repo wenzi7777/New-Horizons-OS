@@ -23,6 +23,8 @@ constexpr const char* kLeakKey = "rng_leak";
 constexpr const char* kAdcLinKey = "rng_alin";
 // Live B (v2.12, off unless switched on by set_range live_b).
 constexpr const char* kLiveBKey = "rng_liveb";
+// Deci-ohms, so a saved 0 stays distinct from "never set" (the board default).
+constexpr const char* kSeriesKey = "rng_rser";
 constexpr const char* kRfbKey = "rfb_tbl";
 constexpr const char* kRfbStatusKey = "rfb_st";
 // The per-Vref calibration table (v2.6). A blob of another size (another
@@ -85,6 +87,8 @@ constexpr uint8_t kReadoutVersion = 1;
 // The tracker reads each row this many times and keeps the median (a single
 // read now and then lands several mV low).
 constexpr int kTrackerReads = 3;
+// A gear HDR re-read at within this long counts as in use (RangeCompensator::trackerSlot).
+constexpr uint32_t kTrackerHotMs = 2000;
 // A slot that stays on the frame's gear moves the DAC up to 2 x 32 codes
 // (51.6 mV): 8 tau of the 100 us Vref filter leaves 0.02 mV.
 constexpr uint32_t kTrackerSameGearSettleUs = 800;
@@ -153,6 +157,10 @@ void RangeCompensator::begin(Storage& storage) {
   leakComp_ = storage.getUInt(kLeakKey, 1) != 0;
   adcLinOn_ = storage.getUInt(kAdcLinKey, 1) != 0;
   liveBOn_ = storage.getUInt(kLiveBKey, 0) != 0;
+  {
+    const float saved = static_cast<float>(storage.getUInt(kSeriesKey, NHOS_BOARD_COL_SERIES_OHM * 10U)) / 10.0f;
+    colSeriesOhm_ = saved >= 0.0f && saved <= kColSeriesMaxOhm ? saved : static_cast<float>(NHOS_BOARD_COL_SERIES_OHM);
+  }
   for (size_t r = 0; r < kRows; ++r) {
     liveB_[r].reset();
   }
@@ -333,6 +341,7 @@ void RangeCompensator::saveSettings() {
   storage_->putUInt(kLeakKey, leakComp_ ? 1 : 0);
   storage_->putUInt(kAdcLinKey, adcLinOn_ ? 1 : 0);
   storage_->putUInt(kLiveBKey, liveBOn_ ? 1 : 0);
+  storage_->putUInt(kSeriesKey, static_cast<uint32_t>(colSeriesOhm_ * 10.0f + 0.5f));
 }
 
 void RangeCompensator::resetWindow(uint32_t nowMs) {
@@ -360,6 +369,15 @@ bool RangeCompensator::setLeakCompensation(bool on) {
     return false;
   }
   leakComp_ = on;
+  saveSettings();
+  return true;
+}
+
+bool RangeCompensator::setColSeriesOhm(float ohm) {
+  if (!enabled_ || !(ohm >= 0.0f) || ohm > kColSeriesMaxOhm) {
+    return false;
+  }
+  colSeriesOhm_ = ohm;
   saveSettings();
   return true;
 }
@@ -652,7 +670,8 @@ float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, f
     if (!hasTable) {
       return 0.0f;
     }
-    return conductanceFromTableUs(rawMv, vrefMv, calPointsMv_, off, on, calPoints_, liveBShiftMv(row, vrefMv));
+    return seriesCorrectedUs(conductanceFromTableUs(rawMv, vrefMv, calPointsMv_, off, on, calPoints_, liveBShiftMv(row, vrefMv)),
+                             colSeriesOhm_);
   }
   return rawMv;
 }
@@ -760,6 +779,9 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
   }
   hdrLevel_ = level;
   hdrGear_ = static_cast<uint8_t>(gear);
+  if (gear < kCalTableMaxPoints) {
+    hdrGearUsedMs_[gear] = millis() | 1UL;  // never 0: 0 is "never"
+  }
   hdrVrefMv_ = mv;
   frameLevels_ = level;
   frameLevelMv_[level - 1] = static_cast<uint16_t>(mv + 0.5f);
@@ -1118,7 +1140,7 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
   if (!(signal > 0.0f)) {
     return 0.0f;
   }
-  return signal / (c - b) * (1.0e6f / kCalResistorOhm);
+  return seriesCorrectedUs(signal / (c - b) * (1.0e6f / kCalResistorOhm), colSeriesOhm_);
 }
 
 bool RangeCompensator::writeDither(uint16_t baseMv, int8_t offset, uint32_t settleUs) {
@@ -1229,15 +1251,10 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
     cur = e;
   }
   int use = cur;
-  if (v2Active() && (trackerSlots_ & 1U) != 0) {
-    // Every other slot: the usable gear read longest ago (never read first).
+  if (v2Active()) {
     const float ceiling = static_cast<float>(vref_->ceilingMv());
-    uint32_t oldest = 0;
-    int pick = -1;
-    for (size_t g = 0; g < v2_->policy.usableGears(); ++g) {
-      if (static_cast<int>(g) == cur || calPointsMv_[g] > ceiling + 0.5f) {
-        continue;
-      }
+    // A gear's age: its oldest row (never read: the maximum).
+    auto gearAge = [&](int g) {
       uint32_t age = 0;
       for (size_t r = 0; r < kRows; ++r) {
         if ((calRowMask_ & (1UL << r)) == 0) {
@@ -1247,13 +1264,52 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
         const uint32_t a = f.filled() ? f.ageMs(nowMs) : 0xFFFFFFFFUL;
         age = a > age ? a : age;
       }
-      if (pick < 0 || age > oldest) {
-        pick = static_cast<int>(g);
-        oldest = age;
+      return age;
+    };
+    // HDR re-reads at gears the frame does not sit at (level 2 always at the
+    // floor). Their B must be fresh too, or the re-read cells read invalid;
+    // the round robin over every gear alone let the floor's age past
+    // max_age_ms (A6DC, 2026-12-22: 50 mV at 3.4 s with 12 gears). A gear HDR
+    // used in the last kTrackerHotMs is refreshed once its B is a quarter of
+    // max_age_ms old, the oldest first: in the odd slots, and in the even ones
+    // too while the frame's own gear is still fresh.
+    const uint32_t refreshMs = readoutCfg_.maxAgeMs / 4;
+    int hot = -1;
+    uint32_t hotAge = 0;
+    for (size_t g = 0; g < v2_->policy.usableGears() && g < kCalTableMaxPoints; ++g) {
+      const uint32_t used = hdrGearUsedMs_[g];
+      if (static_cast<int>(g) == cur || used == 0 || nowMs - used > kTrackerHotMs || calPointsMv_[g] > ceiling + 0.5f) {
+        continue;
+      }
+      const uint32_t age = gearAge(static_cast<int>(g));
+      if (age > refreshMs && (hot < 0 || age > hotAge)) {
+        hot = static_cast<int>(g);
+        hotAge = age;
       }
     }
-    if (pick >= 0) {
-      use = pick;
+    if ((trackerSlots_ & 1U) != 0) {
+      if (hot >= 0) {
+        use = hot;
+      } else {
+        // The usable gear read longest ago (never read first).
+        uint32_t oldest = 0;
+        int pick = -1;
+        for (size_t g = 0; g < v2_->policy.usableGears(); ++g) {
+          if (static_cast<int>(g) == cur || calPointsMv_[g] > ceiling + 0.5f) {
+            continue;
+          }
+          const uint32_t age = gearAge(static_cast<int>(g));
+          if (pick < 0 || age > oldest) {
+            pick = static_cast<int>(g);
+            oldest = age;
+          }
+        }
+        if (pick >= 0) {
+          use = pick;
+        }
+      }
+    } else if (hot >= 0 && gearAge(cur) <= refreshMs) {
+      use = hot;
     }
   }
   const float em = entryMv(use);
@@ -1530,6 +1586,7 @@ String RangeCompensator::statusJson() const {
   jsonBoolField(out, "auto", autoRange(), first);
   // The mV calibration curves and tare are not applied to conductance.
   jsonBoolField(out, "leak_compensation", leakComp_, first);
+  jsonRawField(out, "col_series_ohm", String(colSeriesOhm_, 1), first);
   // ADC linearisation (conductance only): the switch, and the rows whose
   // table gave a correction.
   jsonBoolField(out, "adc_linearization", adcLinOn_, first);

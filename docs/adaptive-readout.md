@@ -157,3 +157,22 @@ idle read. If it does, the tracker can read B that way instead.
 - overload: cells go invalid and recover;
 - worst case (largest matrix, every HDR level): ≥ 45 fps, else 30 and say so;
 - ADC1 rows (0–9) for the paper; ADC2 rows reported apart.
+
+## v2.12.0-beta.8: HDR gears kept fresh, column series resistance
+
+- **Tracker priority.** The tracker used to refresh, every other slot, whichever
+  usable gear was read longest ago. With 12 gears that left a gear up to ~3.4 s
+  old (A6DC, 2026-12-22) — past `max_age_ms` (3 s) — and HDR level 2, which is
+  always the floor (50 mV), read invalid in most frames (330–2k cells: 150–460
+  invalid frames in 10 s). A gear HDR used within the last 2 s now gets the odd
+  slots once its B is a quarter of `max_age_ms` old (oldest first), and the even
+  slots too while the frame's own gear is still fresh; the round robin over the
+  rest runs when those are fresh.
+- **Column series resistance** (`set_range {"col_series_ohm": 0..200}`,
+  persisted, `range.col_series_ohm`; v2.0.F default 25 Ω, other boards 0). The
+  column driver's on-resistance is in series with every cell and the calibration
+  network (its own switch) does not see it, so a cell of R read 1/(R + Rs):
+  A6DC 330 Ω–2k at 100–200 mV fit Rs = 23–31 Ω. Conductance is now
+  G / (1 − G·Rs), in both the fixed-Vref and the adaptive path. 50 mV keeps a
+  further ≈ −3 % gain error on cells far above the calibration resistor's
+  signal (cause open).

@@ -30,6 +30,17 @@ float conductanceUs(float voutMv, float vrefMv, float rfbOhm, float offsetMv) {
   return signal / (vrefMv * rfbOhm) * 1.0e6f;
 }
 
+float seriesCorrectedUs(float gUs, float seriesOhm) {
+  if (!(seriesOhm > 0.0f) || !(gUs > 0.0f)) {
+    return gUs;
+  }
+  const float f = gUs * seriesOhm * 1.0e-6f;
+  if (!(f < kSeriesMaxFraction)) {
+    return gUs;
+  }
+  return gUs / (1.0f - f);
+}
+
 bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const float* onMv, size_t count,
                 float& offOut, float& onOut) {
   offOut = 0.0f;

@@ -38,6 +38,15 @@ float rfbFromCalibration(float calOnMv, float vrefMv);
 // signal (0); a row with no measured Rfb has no conductance either (0).
 float conductanceUs(float voutMv, float vrefMv, float rfbOhm, float offsetMv = 0.0f);
 
+// The column driver's on-resistance (and the FPC's) is in series with every
+// cell, and the calibration network (its own switch) does not see it: a cell
+// of R reads 1/(R + Rs). Taken off: G' = G / (1 - G x Rs). A reading where
+// G x Rs reaches kSeriesMaxFraction (R under ~Rs) is left as it is: no cell is
+// that low, and the correction would blow up near 1.
+static constexpr float kColSeriesMaxOhm = 200.0f;
+static constexpr float kSeriesMaxFraction = 0.5f;
+float seriesCorrectedUs(float gUs, float seriesOhm);
+
 // Conductance from the row's calibration table (what conductance output uses).
 // conductanceUs() above trusts the DAC to put out exactly the Vref it was set
 // to and the ADC to read Vref + one constant offset; neither holds closely
