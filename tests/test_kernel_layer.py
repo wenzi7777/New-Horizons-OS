@@ -60,6 +60,21 @@ class OtaRollbackTests(unittest.TestCase):
         self.assertLess(auto_ota.index("bootMode.otaPendingVerify()"), auto_ota.index("bootMode.markBootOk();"))
         self.assertLess(auto_ota.index("bootMode.markBootOk();"), auto_ota.index("ota.autoApplyIfNewer("))
 
+    def test_a_commanded_update_downloads_at_boot(self):
+        # The download needs more heap than a streaming device has left.
+        control = read("ControlServer.cpp")
+        pending = control[control.index("void ControlServer::servicePendingApplyUpdate()") :]
+        pending = pending[: pending.index("\n}\n")]
+        self.assertLess(pending.index("checkUpdate(manifestUrl).available"), pending.index("requestUpdateOnNextBoot(manifestUrl)"))
+        self.assertIn("boot_->requestReboot();", pending)
+        # One-shot: consumed before the boot tries it, so a crash cannot loop.
+        boot = read("BootModeManager.cpp")
+        begin = boot[boot.index("void BootModeManager::begin()") : boot.index("RunMode BootModeManager::mode()")]
+        self.assertIn('prefs_.remove("ota_req");', begin)
+        sketch = read("newhorizons_os.ino")
+        auto_ota = sketch[sketch.index("void serviceAutoOta(") : sketch.index("String chargeStateName()")]
+        self.assertIn("bootMode.updateRequested()", auto_ota)
+
     def test_a_confirmed_update_clears_the_rollback_record(self):
         impl = read("BootModeManager.cpp")
         confirm = impl[impl.index("bool BootModeManager::confirmFirmwareValid") : impl.index("void BootModeManager::evaluateOtaRollbackState")]

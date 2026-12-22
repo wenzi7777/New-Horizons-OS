@@ -17,6 +17,11 @@ void BootModeManager::begin() {
   if (setupCommanded) {
     prefs_.remove("setup_req");
   }
+  updateRequested_ = prefs_.isKey("ota_req");
+  if (updateRequested_) {
+    updateManifestUrl_ = prefs_.getString("ota_req", "");
+    prefs_.remove("ota_req");
+  }
 #if NHOS_BOARD_HAS_BUTTON
   pinMode(kActionButtonPin, INPUT_PULLUP);
   // Skip the 3 s button window when the setup was already asked for.
@@ -149,6 +154,10 @@ void BootModeManager::requestReboot() {
 
 void BootModeManager::requestWifiSetupOnNextBoot() {
   prefs_.putBool("setup_req", true);
+}
+
+void BootModeManager::requestUpdateOnNextBoot(const String& manifestUrl) {
+  prefs_.putString("ota_req", manifestUrl);
 }
 
 bool BootModeManager::rebootRequested() const {

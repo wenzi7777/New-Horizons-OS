@@ -610,6 +610,11 @@ bool ControlServer::maintenanceMode() const {
   return boot_ && boot_->mode() != RunMode::Normal;
 }
 
+// Only checks here, then restarts: the boot downloads (serviceAutoOta() in the
+// sketch). While streaming, with a relay and apps running, the TLS download
+// left 1-7 KB of heap and stalled until firmware_download_timeout (two TIA-CTL
+// v2.0.F boards, v2.12.0-beta.9, also on a strong link); at boot, before those
+// start, it finishes in ~20 s.
 void ControlServer::servicePendingApplyUpdate() {
   if (!otaPending_) {
     return;
@@ -618,26 +623,24 @@ void ControlServer::servicePendingApplyUpdate() {
   const String manifestUrl = otaPendingManifestUrl_;
   otaPendingManifestUrl_ = "";
   Serial.println(F("control_apply_update_started"));
+  if (ota_ == nullptr || boot_ == nullptr) {
+    return;
+  }
   if (leds_) {
     leds_->setSignal(LedSignal::OtaActive);
     leds_->service(millis());
   }
-  const bool applied = ota_ && ota_->applyUpdate(manifestUrl);
-  if (!applied) {
+  if (!ota_->checkUpdate(manifestUrl).available) {
     Serial.print(F("control_apply_update_failed status="));
-    Serial.println(ota_ ? ota_->lastStatusJson() : String("{}"));
+    Serial.println(ota_->lastStatusJson());
     if (leds_) {
       leds_->showEvent(LedSignal::OtaError);
       leds_->service(millis());
     }
     return;
   }
-  if (leds_) {
-    leds_->showEvent(LedSignal::OtaSuccess);
-    leds_->service(millis());
-  }
-  delay(100);
-  ESP.restart();
+  boot_->requestUpdateOnNextBoot(manifestUrl);
+  boot_->requestReboot();
 }
 
 String ControlServer::processCommand(const String& request, const IPAddress& sender) {

@@ -53,7 +53,7 @@ class UpdateChannelTests(unittest.TestCase):
 
     def test_ota_paths_use_the_resolved_manifest(self):
         sketch = read("newhorizons_os.ino")
-        self.assertIn("ota.autoApplyIfNewer(deviceConfig.resolvedManifestUrl())", sketch)
+        self.assertIn(": deviceConfig.resolvedManifestUrl());", sketch)
         receiver = read("EspNowOtaReceiver.cpp")
         self.assertNotIn("deviceConfig_->data().ota.manifestUrl", receiver)
         self.assertIn("deviceConfig_->resolvedManifestUrl()", receiver)

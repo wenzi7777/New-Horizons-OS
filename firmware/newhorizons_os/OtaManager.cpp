@@ -68,12 +68,11 @@ UpdateInfo OtaManager::checkUpdate(const String& manifestUrl) {
   return info;
 }
 
-bool OtaManager::applyUpdate(const String& manifestUrl) {
-  UpdateInfo info = checkUpdate(manifestUrl);
-  if (!info.error.isEmpty() || !info.available) {
-    return false;
-  }
-  return downloadAndApply(info);
+void OtaManager::noteApplyFailed(const char* error) {
+  lastOperation_ = "apply_update";
+  lastPhase_ = "error";
+  lastResult_ = "error";
+  lastError_ = error;
 }
 
 bool OtaManager::autoApplyIfNewer(const String& manifestUrl) {
@@ -91,6 +90,8 @@ bool OtaManager::autoApplyIfNewer(const String& manifestUrl) {
   Serial.print(F("auto_ota_update_available version="));
   Serial.println(info.version);
   bool applied = downloadAndApply(info);
+  Serial.printf("auto_ota_download_done ok=%d heap_min_free=%u\n", applied ? 1 : 0,
+                static_cast<unsigned>(esp_get_minimum_free_heap_size()));
   if (!applied) {
     Serial.print(F("auto_ota_apply_failed error="));
     Serial.println(lastError_);

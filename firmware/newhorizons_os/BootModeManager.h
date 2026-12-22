@@ -40,6 +40,12 @@ class BootModeManager {
   // action button at power-on would -- for boards whose button is broken or
   // missing. One-shot: the flag is consumed by that boot.
   void requestWifiSetupOnNextBoot();
+  // Makes the next boot download the update in this manifest, before
+  // streaming, the control server and apps take their memory. One-shot: the request is consumed as
+  // that boot begins, so a download that fails or crashes is not repeated.
+  void requestUpdateOnNextBoot(const String& manifestUrl);
+  bool updateRequested() const { return updateRequested_; }
+  const String& requestedUpdateManifestUrl() const { return updateManifestUrl_; }
   bool rebootRequested() const;
   bool wifiSetupRequested() const;
 
@@ -56,6 +62,8 @@ class BootModeManager {
   RunMode mode_ = RunMode::Normal;
   bool rebootRequested_ = false;
   bool wifiSetupRequested_ = false;
+  bool updateRequested_ = false;
+  String updateManifestUrl_;
   bool otaPendingVerify_ = false;
   bool firmwareConfirmed_ = false;
   bool rolledBackThisBoot_ = false;

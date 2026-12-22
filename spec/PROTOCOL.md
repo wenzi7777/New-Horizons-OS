@@ -369,6 +369,10 @@ that file). Downloads verify the server's TLS certificate.
   `capabilities.features`, `config_schema`.
 - The flow-op numbering is append-only (the device persists op numbers with
   counter values).
+- `apply_update` over Wi-Fi checks the manifest, answers `update_started` and
+  restarts; the download runs early in that boot, before streaming and the
+  control server start. A failure is in `status.update_state` afterwards and is not
+  retried. (Up to v2.12.0-beta.9 it downloaded in place.)
 - The OTA manifest `model` keeps the pre-rename board name (`VD-CTL/R …`):
   firmware before v1.8.1 accepts only an exact match.
 

@@ -209,8 +209,30 @@ void logPowerEvent(const String& message) {
   Serial.println(message);
 }
 
+// Long enough for one more join attempt of the open setup portal (30 s apart).
+constexpr uint32_t kRequestedOtaWifiWaitMs = 40000;
+
 void serviceAutoOta(bool wifiConnected) {
-  if (!wifiConnected || !deviceConfig.data().ota.autoApplyOnBoot) {
+  // apply_update restarts into here (ControlServer::servicePendingApplyUpdate).
+  const bool requested = bootMode.updateRequested();
+  if (requested && !wifiConnected && !bootMode.wifiSetupRequested()) {
+    // The network is often seconds late after a restart (the setup portal is
+    // open by then, and closes itself). An automatic update can wait for the
+    // next boot; one somebody asked for is worth waiting for.
+    logBoot("requested_ota_waiting_for_wifi");
+    const uint32_t startedMs = millis();
+    while (!wifiConnected && millis() - startedMs < kRequestedOtaWifiWaitMs) {
+      wifi.service();
+      leds.service(millis());
+      delay(10);
+      wifiConnected = wifi.isConnected() && !wifi.setupActive();
+    }
+  }
+  if (!wifiConnected || (!requested && !deviceConfig.data().ota.autoApplyOnBoot)) {
+    if (requested) {
+      ota.noteApplyFailed("wifi_not_connected");
+      logBoot("requested_ota_skipped wifi_not_connected", nhos::LogLevel::Error);
+    }
     return;
   }
   // Never chain an update off an image that is still on probation: this
@@ -219,6 +241,9 @@ void serviceAutoOta(bool wifiConnected) {
   // to the next boot costs nothing -- by then the image is confirmed.
   if (bootMode.otaPendingVerify()) {
     logBoot("auto_ota_deferred ota_pending_verify=true", nhos::LogLevel::Warn);
+    if (requested) {
+      ota.noteApplyFailed("firmware_not_confirmed_yet");
+    }
     return;
   }
   // This boot is healthy: it is a confirmed image that got as far as Wi-Fi
@@ -233,7 +258,8 @@ void serviceAutoOta(bool wifiConnected) {
   logBoot("auto_ota_enabled");
   leds.setSignal(nhos::LedSignal::OtaActive);
   leds.service(millis());
-  const bool applied = ota.autoApplyIfNewer(deviceConfig.resolvedManifestUrl());
+  const bool applied = ota.autoApplyIfNewer(requested ? bootMode.requestedUpdateManifestUrl()
+                                                      : deviceConfig.resolvedManifestUrl());
   if (!applied) {
     if (ota.lastPhase() == "current") {
       return;
