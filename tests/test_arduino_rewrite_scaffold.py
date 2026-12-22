@@ -1682,8 +1682,8 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn("attachedThisBoot_ = false;", begin)
         self.assertIn('state_ = "idle";', begin)
         self.assertIn("const bool transportAttached =", led_update)
-        self.assertIn("if (!transportAttached) {", led_update)
-        self.assertIn("} else if (health.overrunFrames", led_update)
+        # Unattached never warns: StreamStall.h, tests_native/test_stream_stall.cpp.
+        self.assertIn("streamWarning.update(health.lostFrames, health.overrunFrames, transportAttached,", led_update)
 
     def test_v15f_board_led_settings_are_persisted_and_reported(self):
         header = read_firmware("DeviceConfig.h")

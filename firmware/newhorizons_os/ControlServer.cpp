@@ -2,7 +2,11 @@
 
 #include "EspNowOtaReceiver.h"
 
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <lwip/sockets.h>
 #include <utility>
 #include <vector>
 
@@ -36,6 +40,24 @@ bool acknowledgesOnLed(const String& cmd, bool quiet) {
   // acknowledges, so a typo is visible on the device.
   const CommandSpec* spec = ControlServer::findCommand(cmd);
   return spec == nullptr || (spec->flags & kCmdQuietLed) == 0;
+}
+
+constexpr size_t kLargeReplyBytes = 1024;
+
+// Allocations that failed while a command ran, counted on its own task only:
+// the Wi-Fi task runs out for reasons of its own.
+volatile uint32_t allocFailures = 0;
+volatile TaskHandle_t allocWatchTask = nullptr;
+
+void IRAM_ATTR noteAllocFailure(size_t, uint32_t, const char*) {
+  if (!xPortInIsrContext() && allocWatchTask != nullptr && xTaskGetCurrentTaskHandle() == allocWatchTask) {
+    allocFailures = allocFailures + 1;
+  }
+}
+
+void watchAllocFailures() {
+  allocFailures = 0;
+  allocWatchTask = xTaskGetCurrentTaskHandle();
 }
 }  // namespace
 
@@ -72,6 +94,7 @@ void ControlServer::begin(
   calibration_ = &calibration;
   display_ = &display;
   externalLeds_ = &externalLeds;
+  heap_caps_register_failed_alloc_callback(noteAllocFailure);
   server_.begin();
   server_.setNoDelay(true);
   tcpListening_ = true;
@@ -97,6 +120,10 @@ void ControlServer::resumeNetwork() {
 
 void ControlServer::service() {
   if (!started_ || !tcpListening_) {
+    return;
+  }
+  if (!tcpReply_.isEmpty()) {
+    serviceTcpReply();  // one reply at a time; the next caller waits in the backlog
     return;
   }
   WiFiClient client = server_.available();
@@ -141,10 +168,50 @@ void ControlServer::service() {
     leds_->showEvent(responseOk ? LedSignal::CommandSuccess : LedSignal::CommandFailed);
     leds_->service(millis());
   }
-  client.println(response);
-  client.flush();
-  client.stop();
+  response += "\r\n";
+  tcpReply_ = std::move(response);
+  tcpClient_ = client;
+  tcpSent_ = 0;
+  tcpProgressMs_ = millis();
+  serviceTcpReply();  // a small reply is gone at once, before a reboot or an update starts
   servicePendingApplyUpdate();
+}
+
+// Sends as much of the reply as the socket takes now, the rest on later ticks.
+// client.println() waited up to 10 s for a peer that went away (Wi-Fi dropped
+// mid-reply), and the loop watchdog restarted the device at 5 s: three times
+// running on A6DC, 2026-12-22.
+void ControlServer::serviceTcpReply() {
+  constexpr uint32_t kStallMs = 8000;  // several TCP retransmissions
+  const int fd = tcpClient_.fd();
+  const size_t length = tcpReply_.length();
+  bool dropped = fd < 0;
+  while (!dropped && tcpSent_ < length) {
+    const int n = lwip_send(fd, tcpReply_.c_str() + tcpSent_, length - tcpSent_, MSG_DONTWAIT);
+    if (n > 0) {
+      tcpSent_ += static_cast<size_t>(n);
+      tcpProgressMs_ = millis();
+      continue;
+    }
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOMEM) {
+      dropped = true;
+    } else if (millis() - tcpProgressMs_ < kStallMs) {
+      return;
+    } else {
+      dropped = true;
+    }
+  }
+  if (dropped) {
+    Serial.println(F("control_reply_dropped peer_not_reading"));
+    if (fd >= 0) {
+      // Reset rather than close: a close keeps resending what is queued.
+      const struct linger now = {1, 0};
+      lwip_setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, sizeof(now));
+    }
+  }
+  tcpClient_.stop();
+  tcpClient_ = WiFiClient();
+  tcpReply_ = String();
 }
 
 void ControlServer::serviceUdpCommand(WiFiUDP& udp) {
@@ -588,12 +655,27 @@ String ControlServer::processCommand(const String& request, const IPAddress& sen
     return error(cmd, "maintenance_required");
   }
   const CommandContext ctx{cmd, request, sender};
-  return (this->*(spec->handler))(ctx);
+  watchAllocFailures();
+  String reply = (this->*(spec->handler))(ctx);
+  // A String that cannot grow drops the piece without a word, so a large reply
+  // came back as "ok" with a hole in it (rfb_measure at 11 KB, 2026-12-22).
+  // Small replies are left alone: whatever failed there was dealt with by its owner.
+  if (allocFailures > 0 && reply.length() >= kLargeReplyBytes) {
+    allocWatchTask = nullptr;
+    reply = String();
+    return error(cmd, "reply_no_memory");
+  }
+  allocWatchTask = nullptr;
+  return reply;
 }
 
 String ControlServer::ok(const String& command, const String& message, const String& data) const {
   String out = "{";
-  out.reserve(data.length() + command.length() + message.length() + 64);
+  if (!out.reserve(data.length() + command.length() + message.length() + 64)) {
+    // String drops what it cannot hold: the reply went out as `"data":,` (a
+    // 19 KB status, A6DC 2026-12-22). Say so instead; asking again works.
+    return error(command, "reply_no_memory");
+  }
   bool first = true;
   jsonBoolField(out, "ok", true, first);
   jsonStringField(out, "cmd", command, first);
@@ -602,6 +684,36 @@ String ControlServer::ok(const String& command, const String& message, const Str
   jsonStringField(out, "error", "", first);
   out += "}";
   return out;
+}
+
+String ControlServer::ok(const String& command, const String& message, String&& data) const {
+  const size_t body = data.length();
+  if (body < kLargeReplyBytes) {
+    const String& small = data;
+    return ok(command, message, small);
+  }
+  String head = "{";
+  bool first = true;
+  jsonBoolField(head, "ok", true, first);
+  jsonStringField(head, "cmd", command, first);
+  jsonStringField(head, "message", message, first);
+  head += ",\"data\":";
+  static const char kTail[] = ",\"error\":\"\"}";
+  if (!data.reserve(body + head.length() + sizeof(kTail))) {
+    return error(command, "reply_no_memory");
+  }
+  data += head;  // makes the room; then the body moves up and head goes first
+  char* text = data.begin();
+  memmove(text + head.length(), text, body);
+  memcpy(text, head.c_str(), head.length());
+  data += kTail;
+  return std::move(data);
+}
+
+void ControlServer::reserveIfFree(String& out, size_t bytes) {
+  if (ESP.getMaxAllocHeap() > bytes + 1024) {
+    out.reserve(bytes);
+  }
 }
 
 String ControlServer::error(const String& command, const String& message) const {

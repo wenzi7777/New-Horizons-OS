@@ -262,6 +262,214 @@ float adcLinearMv(float mv, const float* params) {
   return mv + h0 + t * (h1 - h0);
 }
 
+const float kAdcLowKnotsMv[kAdcLowKnots] = {20.0f, 35.0f, 50.0f, 70.0f, 100.0f, 150.0f, 220.0f, 300.0f, 560.0f};
+
+namespace {
+
+double adcLowBasis(size_t j, float x) {
+  const size_t k = j + 1;
+  if (x <= kAdcLowKnotsMv[k - 1] || x >= kAdcLowKnotsMv[k + 1]) {
+    return 0.0;
+  }
+  if (x <= kAdcLowKnotsMv[k]) {
+    return (x - kAdcLowKnotsMv[k - 1]) / static_cast<double>(kAdcLowKnotsMv[k] - kAdcLowKnotsMv[k - 1]);
+  }
+  return (kAdcLowKnotsMv[k + 1] - x) / static_cast<double>(kAdcLowKnotsMv[k + 1] - kAdcLowKnotsMv[k]);
+}
+
+// Solves the n x n system in place (partial pivoting); false when singular.
+template <size_t N>
+bool solveSmall(double a[N][N], double b[N], double x[N]) {
+  for (size_t c = 0; c < N; ++c) {
+    size_t piv = c;
+    for (size_t r = c + 1; r < N; ++r) {
+      if (std::fabs(a[r][c]) > std::fabs(a[piv][c])) {
+        piv = r;
+      }
+    }
+    if (!(std::fabs(a[piv][c]) > 1e-12)) {
+      return false;
+    }
+    if (piv != c) {
+      for (size_t k = 0; k < N; ++k) {
+        const double t = a[c][k];
+        a[c][k] = a[piv][k];
+        a[piv][k] = t;
+      }
+      const double t = b[c];
+      b[c] = b[piv];
+      b[piv] = t;
+    }
+    for (size_t r = c + 1; r < N; ++r) {
+      const double f = a[r][c] / a[c][c];
+      for (size_t k = c; k < N; ++k) {
+        a[r][k] -= f * a[c][k];
+      }
+      b[r] -= f * b[c];
+    }
+  }
+  for (size_t c = N; c-- > 0;) {
+    double s = b[c];
+    for (size_t k = c + 1; k < N; ++k) {
+      s -= a[c][k] * x[k];
+    }
+    x[c] = s / a[c][c];
+  }
+  return true;
+}
+
+}  // namespace
+
+float adcLowMv(float mv, const float* params) {
+  if (params == nullptr || !(mv > kAdcLowKnotsMv[0]) || !(mv < kAdcLowKnotsMv[kAdcLowKnots - 1])) {
+    return 0.0f;
+  }
+  size_t k = 0;
+  while (k + 2 < kAdcLowKnots && mv > kAdcLowKnotsMv[k + 1]) {
+    ++k;
+  }
+  const float h0 = (k == 0) ? 0.0f : params[k - 1];
+  const float h1 = (k + 1 == kAdcLowKnots - 1) ? 0.0f : params[k];
+  const float t = (mv - kAdcLowKnotsMv[k]) / (kAdcLowKnotsMv[k + 1] - kAdcLowKnotsMv[k]);
+  return h0 + t * (h1 - h0);
+}
+
+bool adcLowFit(const float* b, const float* c, size_t count, const float* linParams, float* paramsOut,
+               float* ratioOut, float* rmsOut, float* offsetOut) {
+  if (paramsOut == nullptr) {
+    return false;
+  }
+  for (size_t j = 0; j < kAdcLowParams; ++j) {
+    paramsOut[j] = 0.0f;
+  }
+  if (b == nullptr || c == nullptr || count > kAdcLowMaxReadings) {
+    return false;
+  }
+  // The usable pairs, with the table's correction already applied.
+  // About 5 KB: static rather than on the command task's stack (one caller, rfb_measure).
+  static float xb[kAdcLowMaxReadings], xc[kAdcLowMaxReadings];
+  static float pb[kAdcLowMaxReadings][kAdcLowParams], pc[kAdcLowMaxReadings][kAdcLowParams];
+  size_t n = 0, low = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (!(b[i] > 0.0f) || !(c[i] > b[i]) || isSaturatedMv(c[i])) {
+      continue;
+    }
+    xb[n] = linParams ? adcLinearMv(b[i], linParams) : b[i];
+    xc[n] = linParams ? adcLinearMv(c[i], linParams) : c[i];
+    for (size_t j = 0; j < kAdcLowParams; ++j) {
+      pb[n][j] = static_cast<float>(adcLowBasis(j, b[i]));
+      pc[n][j] = static_cast<float>(adcLowBasis(j, c[i]));
+    }
+    low += b[i] < kAdcLowKnotsMv[kAdcLowKnots - 2] ? 1 : 0;
+    ++n;
+  }
+  if (low < kAdcLowMinPoints) {
+    return false;
+  }
+  // Start a from the pairs h_low cannot touch (B and C both past its top knot), else all.
+  double sa = 0.0, sb = 0.0;
+  for (int pass = 0; pass < 2 && !(sb > 0.0); ++pass) {
+    for (size_t i = 0; i < n; ++i) {
+      if (pass == 1 || xb[i] >= kAdcLowKnotsMv[kAdcLowKnots - 1]) {
+        sa += xc[i] * xb[i];
+        sb += xb[i] * xb[i];
+      }
+    }
+  }
+  double a = sa / sb;
+  double e = 0.0;
+  double h[kAdcLowParams] = {};
+  // Gauss-Newton on h, e and a together: the residual of a pair is
+  // (gc + e) - a (gb + e). Settles in 4-5 steps on both boards measured.
+  constexpr size_t kE = kAdcLowParams, kA = kAdcLowParams + 1, kN = kAdcLowParams + 2;
+  const double ridge = 1e-3 * static_cast<double>(n);
+  double ss = 0.0;
+  bool settled = false;
+  for (int it = 0; it < 20 && !settled; ++it) {
+    double ata[kN][kN] = {};
+    double atb[kN] = {};
+    double d[kN] = {};
+    for (size_t i = 0; i < n; ++i) {
+      double gb = xb[i] + e, gc = xc[i] + e;
+      double row[kN];
+      for (size_t j = 0; j < kAdcLowParams; ++j) {
+        gb += pb[i][j] * h[j];
+        gc += pc[i][j] * h[j];
+        row[j] = pc[i][j] - a * pb[i][j];
+      }
+      row[kE] = 1.0 - a;
+      row[kA] = -gb;
+      const double res = gc - a * gb;
+      for (size_t r = 0; r < kN; ++r) {
+        for (size_t k = 0; k < kN; ++k) {
+          ata[r][k] += row[r] * row[k];
+        }
+        atb[r] -= row[r] * res;
+      }
+    }
+    for (size_t j = 0; j < kAdcLowParams; ++j) {
+      ata[j][j] += ridge;
+      atb[j] -= ridge * h[j];
+    }
+    if (!solveSmall<kN>(ata, atb, d)) {
+      return false;
+    }
+    settled = std::fabs(d[kA]) < 1e-6 && std::fabs(d[kE]) < 1e-3;
+    for (size_t j = 0; j < kAdcLowParams; ++j) {
+      settled = settled && std::fabs(d[j]) < 1e-3;
+      h[j] += d[j];
+    }
+    e += d[kE];
+    a += d[kA];
+  }
+  if (!settled || !(std::fabs(e) <= kAdcLowMaxOffsetMv)) {
+    return false;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    double gb = xb[i] + e, gc = xc[i] + e;
+    for (size_t j = 0; j < kAdcLowParams; ++j) {
+      gb += pb[i][j] * h[j];
+      gc += pc[i][j] * h[j];
+    }
+    ss += (gc - a * gb) * (gc - a * gb);
+  }
+  for (size_t j = 0; j < kAdcLowParams; ++j) {
+    if (!std::isfinite(h[j]) || std::fabs(h[j]) > kAdcLowMaxMv) {
+      return false;
+    }
+  }
+  for (size_t j = 0; j < kAdcLowParams; ++j) {
+    paramsOut[j] = static_cast<float>(h[j]);
+  }
+  if (ratioOut) *ratioOut = static_cast<float>(a);
+  if (rmsOut) *rmsOut = static_cast<float>(std::sqrt(ss / static_cast<double>(n)));
+  if (offsetOut) *offsetOut = static_cast<float>(e);
+  return true;
+}
+
+bool lineAtZero(const float* dx, const float* y, size_t count, float& out) {
+  if (dx == nullptr || y == nullptr || count < 3) {
+    return false;
+  }
+  double mx = 0.0, my = 0.0;
+  for (size_t i = 0; i < count; ++i) {
+    mx += dx[i];
+    my += y[i];
+  }
+  mx /= static_cast<double>(count);
+  my /= static_cast<double>(count);
+  double sxx = 0.0, sxy = 0.0;
+  for (size_t i = 0; i < count; ++i) {
+    sxx += (dx[i] - mx) * (dx[i] - mx);
+    sxy += (dx[i] - mx) * (y[i] - my);
+  }
+  if (!(sxx > 0.0)) {
+    return false;
+  }
+  out = static_cast<float>(my - sxy / sxx * mx);
+  return std::isfinite(out);
+}
+
 float leakMv(float v13Mv, float vrefMv, float rfbOhm, float leakOhm, float offsetMv) {
   if (!(rfbOhm > 0.0f) || !(vrefMv > 0.0f) || !(leakOhm > 0.0f)) {
     return 0.0f;
@@ -532,6 +740,19 @@ int8_t ditherOffsetCodes(uint32_t step, int8_t amplitude) {
     return static_cast<int8_t>(static_cast<int32_t>(2 * a) - static_cast<int32_t>(p));  // +A-1 .. -A
   }
   return static_cast<int8_t>(static_cast<int32_t>(p) - static_cast<int32_t>(4 * a));    // -A+1 .. -1
+}
+
+void VrefTail::step(float fromMv, float toMv, uint32_t nowUs, uint16_t ppm, uint16_t tauUs) {
+  mv = at(nowUs, tauUs) + (fromMv - toMv) * static_cast<float>(ppm) * 1.0e-6f;
+  atUs = nowUs;
+}
+
+float VrefTail::at(uint32_t nowUs, uint16_t tauUs) const {
+  const uint32_t t = nowUs - atUs;
+  if (mv == 0.0f || tauUs == 0 || t > 20UL * tauUs) {
+    return 0.0f;
+  }
+  return mv * std::exp(-static_cast<float>(t) / static_cast<float>(tauUs));
 }
 
 float deditherMv(float vMv, float baseVrefMv, float actualVrefMv) {

@@ -180,7 +180,7 @@ void ExternalLedController::service(uint32_t nowMs, const ScanHealth& health, co
 
   // Derive current streaming activity / warnings from cumulative counters by
   // tracking their deltas, so state reflects "now" and recovers by itself.
-  const uint32_t failTotal = health.udpSendFailures + health.overrunFrames;
+  const uint32_t failTotal = in.streamWarnings;
   if (!streamCountersInit_) {
     lastUdpSentFrames_ = health.udpSentFrames;
     lastStreamFailTotal_ = failTotal;

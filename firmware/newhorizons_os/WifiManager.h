@@ -6,6 +6,7 @@
 #include "Config.h"
 #include "SetupPortal.h"
 #include "Storage.h"
+#include "WifiRoamPolicy.h"
 
 namespace nhos {
 
@@ -45,6 +46,9 @@ class WifiManager {
 
  private:
   bool connectStored();
+  void setUpStation();
+  // Scans (about 2 s) and returns the channel of the strongest AP named ssid, 0 = none.
+  int32_t strongestAp(const String& ssid, uint8_t bssid[6]);
   // The STA's own state, also while wired (isConnected() is false then).
   bool staUp() const;
   void serviceWired();
@@ -60,6 +64,7 @@ class WifiManager {
   Storage* storage_ = nullptr;
   DeviceConfig* deviceConfig_ = nullptr;
   bool setupActive_ = false;
+  bool setupAfterTimeout_ = false;
   bool suspended_ = false;
   bool portalStarted_ = false;
   uint32_t lastReconnectMs_ = 0;
@@ -82,6 +87,13 @@ class WifiManager {
   int32_t rejoinChannel_ = 0;
   String lastTestJson_;
   void collectScan();
+  // Looks for a stronger AP of the same network while the link is weak
+  // (WifiRoamPolicy.h). The scan is the ordinary one, so wifi_scan sees it too.
+  void serviceRoam();
+  void roamTo(const uint8_t* bssid, int32_t channel);
+  WifiRoamPolicy roam_;
+  bool roamScan_ = false;
+  uint32_t roams_ = 0;
 };
 
 }  // namespace nhos

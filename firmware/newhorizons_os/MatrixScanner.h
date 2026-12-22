@@ -4,6 +4,7 @@
 
 #include "Config.h"
 #include "DeviceConfig.h"
+#include "StreamStall.h"
 #include "ScanLateness.h"
 #include "StreamTransport.h"
 
@@ -54,7 +55,14 @@ struct ScanHealth {
   uint32_t budgetUs = 0;
   uint32_t overrunFrames = 0;
   uint32_t udpSentFrames = 0;
+  // Frames the network refused at least once (each counted once), every
+  // refusal, and the frames that never went out.
   uint32_t udpSendFailures = 0;
+  uint32_t udpSendRefusals = 0;
+  uint32_t lostFrames = 0;
+  uint32_t sendStalls = 0;
+  uint32_t sendStallMaxUs = 0;
+  int lastSendErrno = 0;
   uint32_t lastUdpSendUs = 0;
   bool queueEnabled = false;
   uint16_t queueDepthFrames = 0;
@@ -191,6 +199,7 @@ class MatrixScanner {
   void logPerformanceIfDue(uint32_t nowMs);
 
   struct PacketSlot {
+    bool refused = false;  // already counted in udpSendFailures
     bool occupied = false;
     size_t len = 0;
     uint32_t seq = 0;
@@ -223,6 +232,8 @@ class MatrixScanner {
   uint32_t udpSentFrames_ = 0;
   uint32_t udpSendFailures_ = 0;
   uint32_t lastUdpSendUs_ = 0;
+  uint32_t unbufferedLost_ = 0;
+  SendStall sendStall_;
   volatile float lastPeak01_ = 0.0f;
   volatile uint16_t lastActiveCells_ = 0;
   bool queueEnabled_ = false;

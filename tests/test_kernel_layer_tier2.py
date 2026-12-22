@@ -560,10 +560,10 @@ class GatewayAttachTests(unittest.TestCase):
         sketch = read("newhorizons_os.ino")
         led = sketch[sketch.index("void updateLedState()") : sketch.index("void taskDisplay()")]
         self.assertIn("findme.attachGeneration()", led)
-        settle = led[led.index("if (attachSettling) {") :][:120]
-        self.assertIn("lastObservedUdpFailures = health.udpSendFailures;", settle)
-        # Overruns are the scanner's own: no grace for them.
-        self.assertNotIn("lastObservedOverrunFrames", settle)
+        # The rule itself (grace for lost frames, none for overruns) is
+        # StreamStall.h, tested in tests_native/test_stream_stall.cpp.
+        self.assertIn(
+            "streamWarning.update(health.lostFrames, health.overrunFrames, transportAttached, attachSettling, nowMs)", led)
         self.assertIn("kAttachSettleMs = 2000", sketch)
 
 

@@ -215,19 +215,24 @@ void Scheduler::closeCpuWindowIfDue(uint32_t nowUs) {
   windowStartedUs_ = nowUs;
 }
 
-String Scheduler::statusJson() const {
+String Scheduler::statusJson(bool withTasks) const {
   // One snprintf per task into a buffer reserved up front: the String-per-
   // field version cost ~2.3 ms of every `status`, almost all of it in heap
   // churn. Task names are fixed identifiers, so they need no escaping.
   String json;
-  json.reserve(160 + count_ * 230);
+  json.reserve(160 + (withTasks ? count_ * 230 : 0));
   char buf[320];
   snprintf(buf, sizeof(buf),
-           "{\"ticks\":%lu,\"max_tick_us\":%lu,\"busy_permille\":%u,\"task_count\":%u,\"urgent_runs\":%lu,\"tasks\":[",
+           "{\"ticks\":%lu,\"max_tick_us\":%lu,\"busy_permille\":%u,\"task_count\":%u,\"urgent_runs\":%lu",
            static_cast<unsigned long>(ticks_), static_cast<unsigned long>(maxTickUs_),
            static_cast<unsigned>(busyPermille_), static_cast<unsigned>(count_),
            static_cast<unsigned long>(urgentRuns_));
   json += buf;
+  if (!withTasks) {
+    json += "}";
+    return json;
+  }
+  json += ",\"tasks\":[";
   for (uint8_t i = 0; i < count_; ++i) {
     const Task& task = tasks_[i];
     snprintf(buf, sizeof(buf),

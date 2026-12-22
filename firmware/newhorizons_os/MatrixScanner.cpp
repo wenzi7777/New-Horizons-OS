@@ -1,5 +1,7 @@
 #include "MatrixScanner.h"
 
+#include <errno.h>
+
 #include <driver/gpio.h>
 #include <esp_timer.h>
 #if defined(ESP_ARDUINO_VERSION_MAJOR)
@@ -728,6 +730,7 @@ bool MatrixScanner::enqueuePacket(const uint8_t* data, size_t len, uint32_t seq,
 
   PacketSlot& slot = packetQueue_[queueHead_];
   slot.occupied = true;
+  slot.refused = false;
   slot.len = len;
   slot.seq = seq;
   slot.timestampMs = timestampMs;
@@ -752,15 +755,26 @@ size_t MatrixScanner::drainQueuedPackets(StreamTransport& transport) {
   // (2026-12-22, A6DC), whatever the queue's depth.
   size_t sent = 0;
   const uint8_t depth = max<uint8_t>(1, queueDepthFrames_);
+  if (!sendStall_.mayTry(micros())) {
+    return 0;
+  }
   while (streamBufferEnabled() && queueCount_ > 0 && sent < depth && transport.ready()) {
     PacketSlot& slot = packetQueue_[queueTail_];
     if (slot.occupied && slot.len != 0) {
       const uint32_t udpStartUs = micros();
+      errno = 0;
       const bool ok = transport.sendFrame(slot.bytes, slot.len);
-      recordUdpSend(ok, micros() - udpStartUs);
+      const int err = errno;
+      const uint32_t nowUs = micros();
       if (!ok) {
+        sendStall_.refused(nowUs, err);
+        udpSendFailures_ += slot.refused ? 0 : 1;
+        slot.refused = true;
+        lastUdpSendUs_ = nowUs - udpStartUs;
         break;  // the network stalled: the packet waits in the ring for the next call
       }
+      sendStall_.sent(nowUs);
+      recordUdpSend(true, nowUs - udpStartUs);
       ++sent;
     }
     slot.occupied = false;
@@ -780,7 +794,9 @@ void MatrixScanner::recordUdpSend(bool ok, uint32_t durationUs) {
     ++udpSentFrames_;
     consumed_ = udpSentFrames_;
   } else {
+    // Not from the ring: nothing keeps this frame for another try.
     ++udpSendFailures_;
+    ++unbufferedLost_;
   }
 }
 
@@ -874,6 +890,11 @@ ScanHealth MatrixScanner::health() const {
   item.udpSentFrames = udpSentFrames_;
   item.udpSendFailures = udpSendFailures_;
   item.lastUdpSendUs = lastUdpSendUs_;
+  item.udpSendRefusals = sendStall_.refusals();
+  item.lostFrames = queueDroppedFrames_ + unbufferedLost_;
+  item.sendStalls = sendStall_.stalls();
+  item.sendStallMaxUs = sendStall_.longestUs();
+  item.lastSendErrno = sendStall_.lastErrno();
   item.queueEnabled = queueEnabled_;
   item.queueDepthFrames = queueEnabled_ ? queueDepthFrames_ : 0;
   item.queueCapacityFrames = queueEnabled_ ? queueDepthFrames_ : 0;
@@ -927,6 +948,16 @@ String MatrixScanner::healthJson() const {
   out += h.udpSentFrames;
   out += ",\"udp_send_failures\":";
   out += h.udpSendFailures;
+  out += ",\"udp_send_refusals\":";
+  out += h.udpSendRefusals;
+  out += ",\"lost_frames\":";
+  out += h.lostFrames;
+  out += ",\"send_stalls\":";
+  out += h.sendStalls;
+  out += ",\"send_stall_max_us\":";
+  out += h.sendStallMaxUs;
+  out += ",\"last_send_errno\":";
+  out += h.lastSendErrno;
   out += ",\"last_udp_send_us\":";
   out += h.lastUdpSendUs;
   out += ",\"queue_enabled\":";

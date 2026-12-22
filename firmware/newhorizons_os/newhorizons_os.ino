@@ -191,8 +191,7 @@ uint8_t packetBuffer[
 uint32_t heartbeatSeq = 1;
 uint32_t lastHeartbeatAttemptMs = 0;
 bool criticalError = false;
-uint32_t lastObservedOverrunFrames = 0;
-uint32_t lastObservedUdpFailures = 0;
+nhos::StreamWarning streamWarning;
 // How long UDP send failures after attaching to a Gateway are not a ScanWarning.
 constexpr uint32_t kAttachSettleMs = 2000;
 bool runtimeServicesSuspended = false;
@@ -780,7 +779,7 @@ void updateLedState() {
   // A fresh attachment gets a short grace period for UDP failures: the first
   // frames to a new host can fail while its address resolves (4 frames at
   // 60fps was seen), which is not the stream misbehaving. Overruns are the
-  // scanner's own and still count straight away.
+  // scanner's own and still count (StreamStall.h).
   static uint32_t lastAttachGeneration = 0;
   static uint32_t attachSettleUntilMs = 0;
   const uint32_t attachGeneration = espNowMode ? 0 : findme.attachGeneration();
@@ -789,21 +788,12 @@ void updateLedState() {
     attachSettleUntilMs = nowMs + kAttachSettleMs;
   }
   const bool attachSettling = static_cast<int32_t>(attachSettleUntilMs - nowMs) > 0;
-  if (attachSettling) {
-    lastObservedUdpFailures = health.udpSendFailures;
-  }
-  // Treat failures observed while finding a Gateway/Hub as startup history,
-  // not an operator-facing scan warning. The base signal must remain the
-  // blue/orange search breathe until a fresh attachment exists.
-  if (!transportAttached) {
-    lastObservedOverrunFrames = health.overrunFrames;
-    lastObservedUdpFailures = health.udpSendFailures;
-  } else if (health.overrunFrames > lastObservedOverrunFrames ||
-             health.udpSendFailures > lastObservedUdpFailures) {
+  // Frames lost while finding a Gateway/Hub are startup history, not an
+  // operator-facing warning: the search breathe stays until one is attached.
+  if (streamWarning.update(health.lostFrames, health.overrunFrames, transportAttached, attachSettling, nowMs)) {
     leds.showEvent(nhos::LedSignal::ScanWarning);
-    lastObservedOverrunFrames = health.overrunFrames;
-    lastObservedUdpFailures = health.udpSendFailures;
   }
+  extIn.streamWarnings = streamWarning.count();
 
   if (powerState.state() == nhos::PowerState::SoftOffBattery) {
     leds.setSignal(nhos::LedSignal::Off);

@@ -102,7 +102,8 @@ class Scheduler {
   uint8_t taskCount() const { return count_; }
   uint32_t urgentRuns() const { return urgentRuns_; }
 
-  String statusJson() const;
+  // withTasks false: the totals only (`status`; the list alone is over 5 KB).
+  String statusJson(bool withTasks = true) const;
   // Column-aligned `ps`-style dump for /proc/tasks.
   String tasksText() const;
 

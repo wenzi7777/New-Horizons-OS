@@ -257,7 +257,19 @@ class ControlServer {
   bool serviceDeferredUdpCommand(WiFiUDP& udp);
   bool heavyCommandMayRun(uint32_t deferredSinceUs) const;
   String processCommand(const String& request, const IPAddress& sender = IPAddress());
+  // The TCP reply being sent, a piece per tick.
+  void serviceTcpReply();
+  WiFiClient tcpClient_;
+  String tcpReply_;
+  size_t tcpSent_ = 0;
+  uint32_t tcpProgressMs_ = 0;
   String ok(const String& command, const String& message, const String& data = "{}") const;
+  // Wraps a large data in its own buffer instead of copying it (a 19 KB status
+  // needed two such blocks at once).
+  String ok(const String& command, const String& message, String&& data) const;
+  // reserve(), but only when a block that size is free: trying and failing
+  // would count as a lost piece of the reply (processCommand).
+  static void reserveIfFree(String& out, size_t bytes);
   String error(const String& command, const String& message) const;
   // An error that still carries data (e.g. warnings about a failed restore).
   String error(const String& command, const String& message, const String& data) const;

@@ -11,10 +11,48 @@
 
 namespace nhos {
 
+namespace {
+// Written on the Wi-Fi event task, read by statusJson().
+volatile uint32_t gDisconnects = 0;
+volatile uint32_t gLastDisconnectReason = 0;  // wifi_err_reason_t
+volatile uint32_t gAssociatedMs = 0;           // joined an AP at this time; 0 = not joined
+}  // namespace
+
+void WifiManager::setUpStation() {
+  static bool watching = false;
+  if (watching) {
+    return;
+  }
+  watching = true;
+  WiFi.onEvent(
+      [](arduino_event_id_t, arduino_event_info_t info) {
+        gDisconnects = gDisconnects + 1;
+        gAssociatedMs = 0;
+        gLastDisconnectReason = info.wifi_sta_disconnected.reason;
+        const uint8_t* b = info.wifi_sta_disconnected.bssid;
+        Serial.printf("wifi_sta_disconnected reason=%u ap=%02X:%02X rssi=%d\n",
+                      static_cast<unsigned>(info.wifi_sta_disconnected.reason), b[4], b[5],
+                      static_cast<int>(info.wifi_sta_disconnected.rssi));
+      },
+      ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent(
+      [](arduino_event_id_t, arduino_event_info_t info) {
+        const auto& c = info.wifi_sta_connected;
+        const uint32_t now = millis();
+        gAssociatedMs = now != 0 ? now : 1;
+        Serial.printf("wifi_sta_associated ap=%02X:%02X channel=%u\n", c.bssid[4], c.bssid[5],
+                      static_cast<unsigned>(c.channel));
+      },
+      ARDUINO_EVENT_WIFI_STA_CONNECTED);
+  WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t) { Serial.println(F("wifi_sta_got_ip")); },
+               ARDUINO_EVENT_WIFI_STA_GOT_IP);
+}
+
 bool WifiManager::begin(Storage& storage, DeviceConfig& deviceConfig, bool forceSetupPortal) {
   storage_ = &storage;
   deviceConfig_ = &deviceConfig;
   suspended_ = false;
+  setUpStation();
   if (forceSetupPortal) {
     Serial.println(F("wifi_setup_requested_by_action_button"));
     startSetupAp();
@@ -32,6 +70,7 @@ bool WifiManager::begin(Storage& storage, DeviceConfig& deviceConfig, bool force
     return true;
   }
   startSetupAp();
+  setupAfterTimeout_ = true;
   return false;
 }
 
@@ -51,7 +90,11 @@ void WifiManager::service() {
     return;
   }
   if (isConnected()) {
-    disconnectedSinceMs_ = 0;
+    if (disconnectedSinceMs_ != 0) {
+      disconnectedSinceMs_ = 0;
+      roam_.linkChanged();
+    }
+    serviceRoam();
     return;
   }
   const uint32_t now = millis();
@@ -66,9 +109,19 @@ void WifiManager::service() {
     Serial.println(F("wifi_reconnect_timeout_falling_back_to_setup_portal"));
     logWarn("wifi_reconnect_timeout_falling_back_to_setup_portal");
     startSetupAp();
+    setupAfterTimeout_ = true;
+    lastReconnectMs_ = now;
+    disconnectedSinceMs_ = 0;
     return;
   }
   if (now - lastReconnectMs_ < kWifiReconnectMs) {
+    return;
+  }
+  // Joined the AP and waiting for an address: starting over would only restart
+  // that wait. The 10 s retry left it 7.7 s, three times running (A6DC, 2026-12-22).
+  constexpr uint32_t kWifiAddressMs = 20000;
+  const uint32_t associated = gAssociatedMs;
+  if (associated != 0 && now - associated < kWifiAddressMs) {
     return;
   }
   lastReconnectMs_ = now;
@@ -77,6 +130,7 @@ void WifiManager::service() {
 
 void WifiManager::suspend() {
   stopSetupPortal();
+  roamScan_ = false;
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
   suspended_ = true;
@@ -119,6 +173,7 @@ void WifiManager::enterWired() {
   }
   stopSetupPortal();
   scanning_ = false;
+  roamScan_ = false;
   WiFi.scanDelete();
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
@@ -282,6 +337,8 @@ void WifiManager::collectScan() {
     return;
   }
   scanning_ = false;
+  const bool roamScan = roamScan_;
+  roamScan_ = false;
   if (wired_) {
     radioOnSinceMs_ = millis();  // the idle timer starts when the scan ends
   }
@@ -292,15 +349,65 @@ void WifiManager::collectScan() {
   scanFailed_ = false;
   std::vector<WifiScanEntry> raw;
   raw.reserve(count);
+  // The strongest other AP of the network in use, for serviceRoam().
+  const bool roaming = roamScan && isConnected();
+  const String ownSsid = roaming ? WiFi.SSID() : String();
+  uint8_t ownBssid[6] = {0};
+  if (roaming && WiFi.BSSID() != nullptr) {
+    memcpy(ownBssid, WiFi.BSSID(), sizeof(ownBssid));
+  }
+  uint8_t bestBssid[6] = {0};
+  int bestRssi = 0;
+  int32_t bestChannel = 0;
   for (int16_t i = 0; i < count; ++i) {
     WifiScanEntry entry;
     entry.ssid = WiFi.SSID(i).c_str();
     entry.rssi = WiFi.RSSI(i);
     entry.open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
     raw.push_back(entry);
+    const uint8_t* bssid = WiFi.BSSID(i);
+    if (roaming && bssid != nullptr && WiFi.SSID(i) == ownSsid) {
+      Serial.printf("wifi_ap ap=%02X:%02X channel=%d rssi=%d%s\n", bssid[4], bssid[5],
+                    static_cast<int>(WiFi.channel(i)), static_cast<int>(entry.rssi),
+                    memcmp(bssid, ownBssid, sizeof(ownBssid)) == 0 ? " current" : "");
+    }
+    if (roaming && bssid != nullptr && WiFi.SSID(i) == ownSsid && memcmp(bssid, ownBssid, sizeof(ownBssid)) != 0 &&
+        (bestRssi == 0 || entry.rssi > bestRssi)) {
+      memcpy(bestBssid, bssid, sizeof(bestBssid));
+      bestRssi = entry.rssi;
+      bestChannel = WiFi.channel(i);
+    }
   }
   WiFi.scanDelete();
   networks_ = tidyWifiScan(raw, kWifiMaxListedNetworks);
+  if (roaming && roam_.shouldMove(bestRssi)) {
+    roamTo(bestBssid, bestChannel);
+  }
+}
+
+void WifiManager::serviceRoam() {
+  const uint32_t now = millis();
+  if (scanning_ || !roam_.takeSample(now) || !roam_.shouldScan(WiFi.RSSI(), now)) {
+    return;
+  }
+  roamScan_ = WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) == WIFI_SCAN_RUNNING;
+  scanning_ = roamScan_;
+  lastScanMs_ = now;
+}
+
+void WifiManager::roamTo(const uint8_t* bssid, int32_t channel) {
+  Serial.print(F("wifi_roam rssi="));
+  Serial.print(WiFi.RSSI());
+  Serial.print(F(" to_channel="));
+  Serial.println(channel);
+  const String ssid = storage_->getString("wifi_ssid", "");
+  const String password = storage_->getString("wifi_pass", "");
+  WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
+  // If that AP refuses, service() goes back to the whole network
+  // (connectStored()) kWifiReconnectMs from now.
+  lastReconnectMs_ = millis();
+  disconnectedSinceMs_ = lastReconnectMs_;
+  ++roams_;
 }
 
 String WifiManager::statusJson() const {
@@ -313,6 +420,20 @@ String WifiManager::statusJson() const {
   out += suspended_ ? "true" : "false";
   out += ",\"wired\":";
   out += wired_ ? "true" : "false";
+  out += ",\"channel\":";
+  out += isConnected() ? WiFi.channel() : 0;
+  out += ",\"ap\":\"";
+  if (isConnected() && WiFi.BSSID() != nullptr) {
+    char ap[6];
+    snprintf(ap, sizeof(ap), "%02X:%02X", WiFi.BSSID()[4], WiFi.BSSID()[5]);
+    out += ap;  // enough to tell a mesh's nodes apart
+  }
+  out += "\",\"roams\":";
+  out += roams_;
+  out += ",\"disconnects\":";
+  out += gDisconnects;
+  out += ",\"last_disconnect_reason\":";
+  out += gLastDisconnectReason;
   out += ",\"rssi\":";
   out += isConnected() ? WiFi.RSSI() : 0;
   out += ",\"ip\":\"";
@@ -332,6 +453,39 @@ void WifiManager::macBytes(uint8_t out[6]) const {
   memcpy(out, mac, sizeof(mac));
 }
 
+int32_t WifiManager::strongestAp(const String& ssid, uint8_t bssid[6]) {
+  WiFi.disconnect(false, false);  // a pending association makes the scan fail
+  scanning_ = false;
+  roamScan_ = false;
+  if (WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) != WIFI_SCAN_RUNNING) {
+    return 0;
+  }
+  const uint32_t start = millis();
+  int16_t count = WiFi.scanComplete();
+  while (count == WIFI_SCAN_RUNNING && millis() - start < 4000) {
+    watchdogFeed();
+    delay(20);
+    count = WiFi.scanComplete();
+  }
+  int best = 0;
+  int32_t channel = 0;
+  for (int16_t i = 0; i < count; ++i) {
+    const uint8_t* ap = WiFi.BSSID(i);
+    if (ap == nullptr || WiFi.SSID(i) != ssid) {
+      continue;
+    }
+    const int rssi = WiFi.RSSI(i);
+    Serial.printf("wifi_ap ap=%02X:%02X channel=%d rssi=%d\n", ap[4], ap[5], static_cast<int>(WiFi.channel(i)), rssi);
+    if (best == 0 || rssi > best) {
+      best = rssi;
+      channel = WiFi.channel(i);
+      memcpy(bssid, ap, 6);
+    }
+  }
+  WiFi.scanDelete();
+  return channel;
+}
+
 bool WifiManager::connectStored() {
   if (!storage_) {
     return false;
@@ -345,7 +499,16 @@ bool WifiManager::connectStored() {
   WiFi.mode(WIFI_STA);
   Serial.print(F("wifi_sta_connect_start ssid="));
   Serial.println(ssid);
-  WiFi.begin(ssid.c_str(), password.c_str());
+  // The strongest AP with this name. Left to itself the core joins the first
+  // one it hears, on a mesh often not the nearest; its all-channel mode took
+  // past the 8 s below (2026-12-22).
+  uint8_t bssid[6] = {0};
+  const int32_t channel = strongestAp(ssid, bssid);
+  if (channel > 0) {
+    WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
+  } else {
+    WiFi.begin(ssid.c_str(), password.c_str());  // hidden, or not heard this time
+  }
   const uint32_t start = millis();
   while (millis() - start < 8000) {
     if (staUp()) {
@@ -401,6 +564,7 @@ void WifiManager::startSetupAp() {
 
 void WifiManager::stopSetupPortal() {
   const bool apWasActive = portalStarted_ || setupActive_;
+  setupAfterTimeout_ = false;
   if (portalStarted_) {
     portal_.stop();
     portalStarted_ = false;
@@ -416,6 +580,26 @@ void WifiManager::serviceSetupPortal() {
     return;
   }
   portal_.service();
+  // Opened because the network was slow to answer, and it did answer: back to
+  // normal unless somebody is on the setup page. Opened by the button, or for
+  // want of credentials, it stays.
+  if (setupAfterTimeout_ && WiFi.status() == WL_CONNECTED && WiFi.softAPgetStationNum() == 0) {
+    Serial.println(F("wifi_sta_connected_late closing_setup_portal"));
+    stopSetupPortal();
+    WiFi.mode(WIFI_STA);
+    return;
+  }
+  // Keep trying the saved network while nobody is on the setup page: without
+  // this a network that was away for two minutes needed a power cycle
+  // (2026-12-22). Rarely, since an attempt moves the AP's channel.
+  constexpr uint32_t kPortalRetryMs = 30000;
+  if (setupAfterTimeout_ && WiFi.status() != WL_CONNECTED && WiFi.softAPgetStationNum() == 0 &&
+      millis() - lastReconnectMs_ >= kPortalRetryMs) {
+    lastReconnectMs_ = millis();
+    const String ssid = storage_->getString("wifi_ssid", "");
+    const String password = storage_->getString("wifi_pass", "");
+    WiFi.begin(ssid.c_str(), password.c_str());
+  }
 }
 
 SetupPortalHooks WifiManager::portalHooks() {

@@ -129,6 +129,51 @@ bool adcLinFromTable(const float* pointsMv, const float* offMv, const float* onM
 // g(mv) = mv + h(mv); h = 0 at and beyond the end knots. params: kAdcLinParams values.
 float adcLinearMv(float mv, const float* params);
 
+// Low-end ADC correction (v2.12.0-beta.9). The table above has B and C only
+// at its 12 Vref points, so below ~100 mV nothing pins h, and the ADC reads
+// 10-13 mV low there (A6DC row 2, against a DMM on the Vref node,
+// 2026-12-22): the 50 mV gear (B near 37 mV) read conductance 3-4 % low.
+// rfb_measure adds a fine sweep (Vref 50-300 mV every 10 mV) and fits a second
+// piecewise-linear correction h_low through kAdcLowKnotsMv (0 at both end
+// knots and outside them), on top of the table's h, by the ratio the
+// calibration network fixes: at one Vref the true C is a * the true B
+// (a = 1 + Rfb / 10k), so g(C) + e = a (g(B) + e) with
+// g(x) = x + h(x) + h_low(x). e is a constant offset of the ADC: it cancels in
+// V - B and C - B and is not applied, but the ratio does not hold without it.
+// Until 2026-12-22 the fit left e out and bent h_low and a instead: right on
+// A6DC row 2 (e 11 mV) by luck, 6.4 % high at 471 Ohm on 16D4 row 2 (e 24 mV).
+// The ratio holds whatever the DAC and the op-amp offset do, which the
+// straight-line-in-Vref fit above cannot say at the low end (the DAC bends
+// there by 3 mV). Gauss-Newton on h_low, e and a together, a small ridge on
+// h_low. Offline against 471 / 1955 Ohm (DMM) at 50-200 mV, rms error without /
+// with it: A6DC row 2 1.9 / 0.8 %, 16D4 row 2 0.5 / 0.6 %, row 11 2.5 / 0.5 %.
+static constexpr size_t kAdcLowKnots = 9;
+static constexpr size_t kAdcLowParams = kAdcLowKnots - 2;
+extern const float kAdcLowKnotsMv[kAdcLowKnots];
+static constexpr size_t kAdcLowMinPoints = 12;   // readings with B below 300 mV
+static constexpr float kAdcLowMaxMv = 25.0f;
+static constexpr float kAdcLowMaxOffsetMv = 60.0f;  // rows measured: -19..+29 mV
+static constexpr size_t kAdcLowMaxReadings = 72;
+// h_low(mv) alone (0 outside the end knots). params: kAdcLowParams values.
+float adcLowMv(float mv, const float* params);
+// Fits h_low for one row from paired readings b[i] (switch off) and c[i]
+// (switch on, same Vref). linParams: that row's table correction (nullptr: none).
+// False (params 0) with too few readings, no convergence, a correction above
+// kAdcLowMaxMv or an offset above kAdcLowMaxOffsetMv.
+bool adcLowFit(const float* b, const float* c, size_t count, const float* linParams, float* paramsOut,
+               float* ratioOut = nullptr, float* rmsOut = nullptr, float* offsetOut = nullptr);
+
+// A calibration point from several readings around it: the value at dx = 0 of
+// the straight line through (dx[i], y[i]). One reading carries the ADC's fixed
+// code-level error (about 1-1.4 mV rms), and as B or C of a table point it
+// became that gear's gain error (A6DC 150 mV: C - B 1.0 % high, 2026-12-22).
+// Fitted on g(reading), +-kCalSmoothSpanMv in Vref. Offline, 14 rows: the spread of
+// (C - B) / B over 50-250 mV went from 0.50-0.72 % to 0.09-0.24 %.
+// False with fewer than 3 readings or all at one dx.
+static constexpr int kCalSmoothSpanMv = 40;
+static constexpr int kCalSmoothStepMv = 20;
+bool lineAtZero(const float* dx, const float* y, size_t count, float& out);
+
 // B and C at vrefMv (the interpolation above); false without a usable table.
 bool calTableAt(float vrefMv, const float* pointsMv, const float* offMv, const float* onMv, size_t count,
                 float& offOut, float& onOut);
@@ -365,6 +410,21 @@ int ditherScaledOffset(int offsetCodes, int effSpan, int spanCodes);
 // A reading taken at actualVrefMv, as if read at baseVrefMv (auto range's
 // thresholds and HDR trigger compare it with fixed millivolts).
 float deditherMv(float vMv, float baseVrefMv, float actualVrefMv);
+
+// The Vref node's slow tail. After a large DAC step the node is still a little
+// towards where it came from when kVrefSettleUs is over: about 0.05 % of the
+// step, gone with ~0.8 ms. From 2000 to 50 mV that is 0.8-1 mV, so a low
+// resistance re-read by HDR came out 1.8-2.3 % high (0.8 % less from 1000 mV,
+// the same on rows 2 and 11 of 16D4; 2 ms settle on A6DC left 0.8 %). Waiting
+// longer costs FPS; the reading is computed at the Vref it was read at instead.
+static constexpr uint16_t kVrefTailPpm = 1700;   // of the step, at the write
+static constexpr uint16_t kVrefTailTauUs = 800;
+struct VrefTail {
+  float mv = 0.0f;       // at atUs, signed: the node minus what the DAC is set to
+  uint32_t atUs = 0;
+  void step(float fromMv, float toMv, uint32_t nowUs, uint16_t ppm, uint16_t tauUs);
+  float at(uint32_t nowUs, uint16_t tauUs) const;
+};
 
 // Local slope: k is the ADC's slope over the few mV the dither moves B, so it
 // only describes a signal that stays inside that span. A signal under

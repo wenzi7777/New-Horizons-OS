@@ -1038,6 +1038,10 @@ String ControlServer::cmdSetRange(const CommandContext& ctx) {
   if (request.indexOf("\"adc_lin\"") >= 0) {
     range_->setAdcLinearization(extractBool(request, "adc_lin", range_->adcLinearization()));
   }
+  // The low-end correction and the smoothed table (on at boot; off only to compare).
+  if (request.indexOf("\"adc_low\"") >= 0) {
+    range_->setAdcLowEnabled(extractBool(request, "adc_low", range_->adcLowEnabled()));
+  }
   // Live B (v2.12): read each row's B every frame and correct the table's drift; off by default.
   if (request.indexOf("\"live_b\"") >= 0) {
     range_->setLiveB(extractBool(request, "live_b", range_->liveB()));
@@ -1248,6 +1252,20 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   const uint16_t previousVref = vref_->vrefMv();
   const bool previousCal = vref_->calibrationOn();
   const char* failure = "rfb_measure_failed";
+  // The low-end sweep and the readings around the table's upper points: about
+  // 13 KB, on the heap for the length of this command only. Every 5 mV, not 10:
+  // the ADC's fixed +-1 mV wiggle repeats exactly at the same voltage (reading a
+  // point again does not average it) and is unrelated 4 mV further on.
+  constexpr int kLowStartMv = 50, kLowStepMv = 5;
+  constexpr size_t kLowPoints = 51;  // up to 300 mV
+  constexpr int kLowEndMv = kLowStartMv + kLowStepMv * static_cast<int>(kLowPoints - 1);
+  constexpr size_t kNearPoints = 2 * kCalSmoothSpanMv / kCalSmoothStepMv;  // without the point itself
+  static_assert(kLowPoints + kCalTableMaxPoints <= kAdcLowMaxReadings, "room for the sweep and the table");
+  std::unique_ptr<RfbPass[]> lowPass(new (std::nothrow) RfbPass[kLowPoints]);
+  std::unique_ptr<RfbPass[]> nearPass(new (std::nothrow) RfbPass[kCalTableMaxPoints * kNearPoints]);
+  if (!lowPass || !nearPass) {
+    return error(cmd, "rfb_measure_no_memory");
+  }
 
   const bool pauseScan = !maintenanceMode() && scanner_->active();
   if (pauseScan) scanner_->stop();
@@ -1287,6 +1305,12 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   float pointMv[kCalTableMaxPoints] = {0};
   size_t fitPoints = 0;
   bool fitted_points = false;
+  // Table points the low-end sweep reads anyway.
+  const auto inSweep = [&](float mv) {
+    const int v = static_cast<int>(mv);
+    return v >= kLowStartMv && v <= kLowEndMv && (v - kLowStartMv) % kLowStepMv == 0;
+  };
+  float nearMv[kCalTableMaxPoints][kNearPoints] = {};  // 0 = not measured
   if (good && biggest > 0.0f) {
     // As high as the GPIO45 strap ceiling allows, whatever limit the operator set.
     const float top = calTableTopMv(static_cast<float>(vref_->strapCeilingMv()));
@@ -1301,8 +1325,43 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
       fitted_points = true;
       for (size_t i = 0; i < fitPoints && good; ++i) {
         pass[i] = RfbPass();
+        if (inSweep(pointMv[i])) {
+          continue;  // copied from the sweep below
+        }
         good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples),
                               static_cast<int>(pointMv[i]), pass[i], failure);
+      }
+    }
+  }
+  // The fine low-end sweep for the ADC correction under 560 mV (RangeMath
+  // adcLowFit): Vref 50-300 mV every 5 mV, the same off / on pass as above.
+  size_t lowDone = 0;
+  if (good && fitted_points) {
+    const int highMv = static_cast<int>(calTableTopMv(static_cast<float>(vref_->strapCeilingMv())));
+    for (size_t i = 0; i < kLowPoints && good; ++i) {
+      const int mv = kLowStartMv + kLowStepMv * static_cast<int>(i);
+      if (mv > highMv) {
+        break;
+      }
+      lowPass[i] = RfbPass();
+      good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples), mv, lowPass[i], failure);
+      lowDone += good ? 1 : 0;
+    }
+    for (size_t i = 0; i < fitPoints && good; ++i) {
+      if (inSweep(pointMv[i])) {
+        pass[i] = lowPass[(static_cast<int>(pointMv[i]) - kLowStartMv) / kLowStepMv];
+        continue;
+      }
+      // The points above the sweep: a few readings around each (lineAtZero).
+      size_t k = 0;
+      for (int d = -kCalSmoothSpanMv; d <= kCalSmoothSpanMv && good; d += kCalSmoothStepMv) {
+        const int mv = static_cast<int>(pointMv[i]) + d;
+        if (d == 0 || mv < static_cast<int>(kVrefMinMv) || mv > highMv) {
+          continue;
+        }
+        good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples), mv,
+                              nearPass[i * kNearPoints + k], failure);
+        nearMv[i][k++] = static_cast<float>(mv);
       }
     }
   }
@@ -1412,6 +1471,76 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   rowsJson += "]";
   range_->setRfbTable(rfb, offset, rowStatus, rows);
   range_->setCalTable(pointMv, fitted_points ? fitPoints : 0, tableOff, tableOn, tableRow, rows, onExtrap);
+  // The low-end correction per row, from the sweep and the table's real (not extrapolated) points.
+  static float lowH[kRows][kAdcLowParams];
+  float lowRatio[kRows] = {0};
+  float lowRms[kRows] = {0};
+  float lowOffset[kRows] = {0};
+  uint32_t lowMask = 0;
+  memset(lowH, 0, sizeof(lowH));
+  for (size_t r = 0; r < rows; ++r) {
+    if (!tableRow[r] || !range_->adcLinRow(r)) {
+      continue;
+    }
+    float bs[kAdcLowMaxReadings], cs[kAdcLowMaxReadings];
+    size_t n = 0;
+    for (size_t i = 0; i < lowDone; ++i) {
+      if (lowPass[i].rowOk(r)) {
+        bs[n] = lowPass[i].off[r];
+        cs[n++] = lowPass[i].on[r];
+      }
+    }
+    for (size_t i = 0; i < fitPoints; ++i) {
+      if (!inSweep(pointMv[i]) && (onExtrap[r] & (1u << i)) == 0 && pass[i].rowOk(r)) {
+        bs[n] = pass[i].off[r];
+        cs[n++] = pass[i].on[r];
+      }
+    }
+    if (adcLowFit(bs, cs, n, range_->adcLinParams(r), lowH[r], &lowRatio[r], &lowRms[r], &lowOffset[r])) {
+      lowMask |= (1UL << r);
+    }
+  }
+  range_->setAdcLow(lowH, nullptr, nullptr, lowMask);
+  // With g settled: each point's B and C from the readings within
+  // kCalSmoothSpanMv of it. C only where every reading is off the rail.
+  static float offFix[kRows][kCalTableMaxPoints];
+  static float onFix[kRows][kCalTableMaxPoints];
+  memset(offFix, 0, sizeof(offFix));
+  memset(onFix, 0, sizeof(onFix));
+  range_->setAdcLowEnabled(true);
+  for (size_t r = 0; r < rows; ++r) {
+    for (size_t i = 0; (lowMask & (1UL << r)) != 0 && i < fitPoints; ++i) {
+      float dx[kLowPoints], b[kLowPoints], c[kLowPoints];
+      size_t n = 0;
+      bool cOk = (onExtrap[r] & (1u << i)) == 0;
+      const auto add = [&](float mv, const RfbPass& p) {
+        if (n < kLowPoints && p.rowOk(r) && fabsf(mv - pointMv[i]) <= kCalSmoothSpanMv + 0.5f) {
+          dx[n] = mv - pointMv[i];
+          b[n] = range_->linearizedMv(r, p.off[r]);
+          c[n++] = range_->linearizedMv(r, p.on[r]);
+          cOk = cOk && p.on[r] < kCalOnLinearMaxMv;
+        }
+      };
+      if (inSweep(pointMv[i])) {
+        for (size_t k = 0; k < lowDone; ++k) {
+          add(static_cast<float>(kLowStartMv + kLowStepMv * static_cast<int>(k)), lowPass[k]);
+        }
+      } else {
+        add(pointMv[i], pass[i]);
+        for (size_t k = 0; k < kNearPoints && nearMv[i][k] > 0.0f; ++k) {
+          add(nearMv[i][k], nearPass[i * kNearPoints + k]);
+        }
+      }
+      float at = 0.0f;
+      if (lineAtZero(dx, b, n, at)) {
+        offFix[r][i] = at - range_->linearizedMv(r, pass[i].off[r]);
+      }
+      if (cOk && lineAtZero(dx, c, n, at)) {
+        onFix[r][i] = at - range_->linearizedMv(r, pass[i].on[r]);
+      }
+    }
+  }
+  range_->setAdcLow(lowH, offFix, onFix, lowMask);
   if (range_->mode() != RangeMode::Raw && !range_->calibrated()) {
     // Nothing calibrated any more: conductance has nothing to stand on.
     const bool wasAuto = range_->mode() == RangeMode::Auto;
@@ -1425,7 +1554,16 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     scanner_->restartFilter();
   }
   range_->setVrefMv(static_cast<float>(vref_->vrefMv()));
-  String data = "{\"vref_mv\":" + String(firstVref) + ",\"fitted_rows\":" + String(static_cast<unsigned>(fitted));
+  // The readings are used up; the reply needs the room (low_detail reports lowPass).
+  const bool wantTable = extractBool(request, "table", false) && fitted_points;
+  const bool wantLow = wantTable && extractBool(request, "low_detail", false);
+  nearPass.reset();
+  if (!wantLow) {
+    lowPass.reset();
+  }
+  String data;
+  reserveIfFree(data, wantLow ? 20480 : (wantTable ? 12288 : 5120));
+  data += "{\"vref_mv\":" + String(firstVref) + ",\"fitted_rows\":" + String(static_cast<unsigned>(fitted));
   data += ",\"points_mv\":[";
   for (size_t i = 0; fitted_points && i < fitPoints; ++i) {
     data += (i ? "," : "") + String(static_cast<int>(pointMv[i]));
@@ -1443,7 +1581,7 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   }
   // "table": true also returns every point's off / on reading per row (the
   // calibration table as stored; rows x points x 2, about 2.5 KB at 14 x 9).
-  if (extractBool(request, "table", false) && fitted_points) {
+  if (wantTable) {
     String off = "[", on = "[";
     for (size_t r = 0; r < rows; ++r) {
       off += r ? ",[" : "[";
@@ -1470,10 +1608,65 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
       }
       lin += "]";
     }
-    data += ",\"adc_lin_knots_mv\":" + knots + "],\"adc_lin_mv\":" + lin + "]}";
+    data += ",\"adc_lin_knots_mv\":" + knots + "],\"adc_lin_mv\":" + lin + "]";
+    // The low-end correction (0 for a row without one), the ratio a and the ADC
+    // offset e it found, and the fit's rms residual; with "low_detail": the sweep's readings as well.
+    String lknots = "[", low = "[", ratio = "[", rms = "[", offs = "[";
+    for (size_t j = 1; j + 1 < kAdcLowKnots; ++j) {
+      lknots += (j > 1 ? "," : "") + String(static_cast<int>(kAdcLowKnotsMv[j]));
+    }
+    for (size_t r = 0; r < rows; ++r) {
+      low += r ? ",[" : "[";
+      for (size_t j = 0; j < kAdcLowParams; ++j) {
+        low += (j ? "," : "") + String(lowH[r][j], 2);
+      }
+      low += "]";
+      ratio += (r ? "," : "") + String(lowRatio[r], 4);
+      rms += (r ? "," : "") + String(lowRms[r], 2);
+      offs += (r ? "," : "") + String(lowOffset[r], 1);
+    }
+    data += ",\"adc_low_knots_mv\":" + lknots + "],\"adc_low_mv\":" + low + "],\"adc_low_ratio\":" + ratio +
+            "],\"adc_low_rms_mv\":" + rms + "],\"adc_low_offset_mv\":" + offs + "]";
+    // What the readings around each point added to g(B) / g(C) (lineAtZero).
+    String bfix = "[", cfix = "[";
+    for (size_t r = 0; r < rows; ++r) {
+      bfix += r ? ",[" : "[";
+      cfix += r ? ",[" : "[";
+      for (size_t i = 0; i < fitPoints; ++i) {
+        bfix += (i ? "," : "") + String(offFix[r][i], 2);
+        cfix += (i ? "," : "") + String(onFix[r][i], 2);
+      }
+      bfix += "]";
+      cfix += "]";
+    }
+    data += ",\"off_fix_mv\":" + bfix + "],\"on_fix_mv\":" + cfix + "]";
+    if (wantLow) {
+      // Straight into the reply: about 5 KB each, too much to build beside it.
+      const auto sweepRows = [&](bool on) {
+        for (size_t r = 0; r < rows; ++r) {
+          data += r ? ",[" : "[";
+          for (size_t i = 0; i < lowDone; ++i) {
+            if (i) data += ",";
+            data += String(on ? lowPass[i].on[r] : lowPass[i].off[r], 2);
+          }
+          data += "]";
+        }
+      };
+      data += ",\"low\":{\"start_mv\":" + String(kLowStartMv) + ",\"step_mv\":" + String(kLowStepMv) +
+              ",\"off_mv\":[";
+      sweepRows(false);
+      data += "],\"on_mv\":[";
+      sweepRows(true);
+      data += "]}";
+    }
+    data += "}";
   }
-  data += ",\"rows\":" + rowsJson + ",\"range\":" + range_->statusJson() + "}";
-  return ok(cmd, "rfb_measured", data);
+  data += ",\"rows\":";
+  data += rowsJson;
+  data += ",\"range\":";
+  data += range_->statusJson();
+  data += "}";
+  return ok(cmd, "rfb_measured", std::move(data));
 #endif
 }
 
@@ -1594,7 +1787,7 @@ String ControlServer::cmdVrefSweep(const CommandContext& ctx) {
     data += ",\"warnings\":[" + warnings + "]";
   }
   data += "}";
-  return ok(cmd, "vref_sweep", data);
+  return ok(cmd, "vref_sweep", std::move(data));
 #endif
 }
 
@@ -1667,7 +1860,7 @@ String ControlServer::cmdMatrixSample(const CommandContext& ctx) {
     }
   }
   data += "]}";
-  return ok(cmd, "matrix_sample", data);
+  return ok(cmd, "matrix_sample", std::move(data));
 }
 
 }  // namespace nhos

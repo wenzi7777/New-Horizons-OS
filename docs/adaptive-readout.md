@@ -176,3 +176,22 @@ idle read. If it does, the tracker can read B that way instead.
   G / (1 − G·Rs), in both the fixed-Vref and the adaptive path. 50 mV keeps a
   further ≈ −3 % gain error on cells far above the calibration resistor's
   signal (cause open).
+
+## v2.12.0-beta.9: low-end ADC correction, Vref tail, one status shorter
+
+- **Low-end correction.** `rfb_measure` adds a sweep of B and C from 50 to
+  300 mV in 5 mV steps and fits, per row, a correction g of the ADC below the
+  linearisation's reach, the network's ratio and the ADC's offset together
+  (`adcLowFit`). Each table point is then the line through the readings around
+  it (`lineAtZero`): the ADC's error is a fixed pattern a few mV wide, so other
+  voltages average it and repeats do not. `range.adc_low`, `adc_low_rows`. The
+  calibration takes 45-55 s and must be done again: a table without the
+  correction works as before and reports `range.calibration_outdated: true`.
+- **Vref tail.** The Vref node lacks about 0.17 % of a DAC step just after it,
+  gone with 0.8 ms (`VrefTail`, constants fitted on 16D4). HDR's low levels
+  follow a large step, so the actual Vref used for conductance includes it.
+- **Repeating a calibration at once** reads 470 ohm at 50 mV 0.3-0.6 % lower;
+  calibrations 3 to 25 min after start agree within about 0.2 % (16D4,
+  2026-12-22). Leave a few minutes between two.
+- **Known:** a 1.5 s `matrix_sample` now and then holds one frame of a
+  connected cell marked "under"; the stream has not shown it. Cause open.

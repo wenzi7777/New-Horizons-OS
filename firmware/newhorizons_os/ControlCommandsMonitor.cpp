@@ -62,7 +62,7 @@ String ControlServer::cmdSysmon(const CommandContext& ctx) {
   const String& cmd = ctx.cmd;
   const String threads = threads_.snapshotJson();
   String data;
-  data.reserve(8192);
+  reserveIfFree(data, 10240);
   data += "{\"uptime_ms\":";
   data += String(millis());
   data += ",\"loop_busy_permille\":";
@@ -76,7 +76,7 @@ String ControlServer::cmdSysmon(const CommandContext& ctx) {
   jsonRawField(data, "threads", threads, first);
   jsonRawField(data, "airtime", arbiter_ ? arbiter_->statusJson() : "{}", first);
   data += "}";
-  return ok(cmd, "sysmon", data);
+  return ok(cmd, "sysmon", std::move(data));
 }
 
 // thread_list

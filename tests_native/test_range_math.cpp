@@ -756,6 +756,114 @@ void testAdaptiveReadout() {
   assert(out[4] == 1);  // cell 4 = under; the padding bits 0 although codes[1] had them set
 }
 
+// The low-end correction (adcLowFit): an ADC reading up to ~13 mV low under
+// 300 mV, a DAC bent at the low end and an op-amp offset; the ratio fit only
+// sees raw B / C pairs and must make g(C) = a g(B) hold again.
+static float lowAdcRaw(float trueMv) { return trueMv - 13.0f * std::exp(-trueMv / 120.0f); }
+void testAdcLow() {
+  const float a = 2.9638f;
+  float b[40], c[40];
+  size_t n = 0;
+  for (int v = 50; v <= 300; v += 10) {
+    const float node = v + 3.0f * std::exp(-(v - 50) / 40.0f) + 1.5f;  // DAC bend + offset
+    b[n] = lowAdcRaw(node);
+    c[n++] = lowAdcRaw(a * node);
+  }
+  const int table[] = {330, 450, 550, 700};
+  for (int v : table) {
+    b[n] = lowAdcRaw(static_cast<float>(v));
+    c[n++] = lowAdcRaw(a * v);
+  }
+  float p[kAdcLowParams], ratio = 0.0f, rms = 0.0f, off = 0.0f;
+  assert(adcLowFit(b, c, n, nullptr, p, &ratio, &rms, &off));
+  assert(rms < 0.6f);
+  // a and the offset trade off a little against each other; the gears below are what counts.
+  assert(near(ratio, a, 0.015f) && near(off, 0.0f, 6.0f));
+  auto g = [&](float x) { return x + adcLowMv(x, p); };
+  // The 50 mV gear with a heavy cell: (V - B) / (C - B), before and after.
+  const float node = 50.0f + 3.0f + 1.5f, cell = 12.0f * node;
+  const float rb = lowAdcRaw(node), rc = lowAdcRaw(a * node), rv = lowAdcRaw(cell);
+  const float want = (cell - node) / (a * node - node);
+  const float before = (rv - rb) / (rc - rb) / want - 1.0f;
+  const float after = (g(rv) - g(rb)) / (g(rc) - g(rb)) / want - 1.0f;
+  assert(std::fabs(before) > 0.025f && std::fabs(after) < 0.01f);
+  // Outside the knots nothing changes; too few low readings: no fit.
+  assert(adcLowMv(10.0f, p) == 0.0f && adcLowMv(600.0f, p) == 0.0f);
+  assert(!adcLowFit(b + n - 4, c + n - 4, 4, nullptr, p) && p[0] == 0.0f);
+}
+
+// A constant ADC offset (16D4 rows 0-9: +20..28 mV below the true level): V - B
+// and C - B do not see it, so the fit must find it instead of bending the gears.
+void testAdcLowOffset() {
+  const float a = 2.9865f;
+  for (float e : {-18.0f, 0.0f, 24.0f}) {
+    const auto raw = [&](float v) { return lowAdcRaw(v) - e; };
+    float b[40], c[40];
+    size_t n = 0;
+    for (int v = 50; v <= 300; v += 10) {
+      b[n] = raw(v);
+      c[n++] = raw(a * v);
+    }
+    for (int v : {330, 450, 550, 700}) {
+      b[n] = raw(static_cast<float>(v));
+      c[n++] = raw(a * v);
+    }
+    float p[kAdcLowParams], ratio = 0.0f, rms = 0.0f, off = 0.0f;
+    assert(adcLowFit(b, c, n, nullptr, p, &ratio, &rms, &off));
+    assert(rms < 0.6f && near(ratio, a, 0.035f) && near(off, e, 12.0f));
+    // A heavy cell (V far above C) in the low gears: V - B over C - B.
+    const auto g = [&](float x) { return x + adcLowMv(x, p); };
+    for (float v : {50.0f, 100.0f, 200.0f}) {
+      const float cell = std::min(12.0f * v, 3000.0f);
+      const float want = (cell - v) / (a * v - v);
+      const float got = (g(raw(cell)) - g(raw(v))) / (g(raw(a * v)) - g(raw(v)));
+      assert(std::fabs(got / want - 1.0f) < 0.012f);
+    }
+  }
+  // An offset no board shows is refused.
+  float b[30], c[30], p[kAdcLowParams];
+  size_t n = 0;
+  for (int v = 90; v <= 380; v += 10) {
+    b[n] = v - 80.0f;
+    c[n++] = a * v - 80.0f;
+  }
+  assert(!adcLowFit(b, c, n, nullptr, p) && p[0] == 0.0f);
+}
+
+void testVrefTail() {
+  VrefTail t;
+  assert(t.at(123, kVrefTailTauUs) == 0.0f);
+  t.step(2000.0f, 50.0f, 1000, kVrefTailPpm, kVrefTailTauUs);
+  const float at1 = t.at(2000 + 50, kVrefTailTauUs), at2 = t.at(3000 + 50, kVrefTailTauUs);
+  assert(at1 > 0.75f && at1 < 1.05f && at2 > 0.2f && at2 < 0.35f);  // still above, and fading
+  assert(t.at(1000 + 50000, kVrefTailTauUs) == 0.0f);
+  // The way back up leaves the node low; what is left of the first step counts too.
+  t.step(50.0f, 2000.0f, 2050, kVrefTailPpm, kVrefTailTauUs);
+  assert(near(t.at(2050, kVrefTailTauUs), at1 - 1950.0f * kVrefTailPpm * 1e-6f, 1e-3f));
+  // The micros() wrap.
+  t = VrefTail();
+  t.step(2000.0f, 50.0f, 0xFFFFFF00u, kVrefTailPpm, kVrefTailTauUs);
+  assert(near(t.at(0xFFFFFF00u + 1050u, kVrefTailTauUs), at1, 1e-3f));
+  t = VrefTail();
+  t.step(2000.0f, 50.0f, 0, 0, kVrefTailTauUs);  // 0 ppm: off
+  assert(t.at(10, kVrefTailTauUs) == 0.0f);
+}
+
+void testLineAtZero() {
+  // A line with an alternating error: the single reading at 0 is 1.4 off, the fit is not.
+  const float dx[] = {-40.0f, -20.0f, 0.0f, 20.0f, 40.0f};
+  const float y[] = {60.0f - 0.7f, 80.0f + 0.7f, 100.0f - 1.4f, 120.0f + 0.7f, 140.0f - 0.7f};
+  float at = 0.0f;
+  assert(lineAtZero(dx, y, 5, at) && near(at, 99.72f, 0.01f));
+  // One-sided (the 50 mV point): the line is carried to 0, not averaged.
+  const float dx1[] = {0.0f, 10.0f, 20.0f, 30.0f, 40.0f};
+  const float y1[] = {50.0f, 60.0f, 70.0f, 80.0f, 90.0f};
+  assert(lineAtZero(dx1, y1, 5, at) && near(at, 50.0f, 1e-3f));
+  assert(!lineAtZero(dx1, y1, 2, at));
+  const float same[] = {5.0f, 5.0f, 5.0f};
+  assert(!lineAtZero(same, y1, 3, at));
+}
+
 int main() {
   testSeriesCorrection();
   testRfbFromCalibration();
@@ -776,6 +884,10 @@ int main() {
   testAutoRangeSoftFloor();
   testLeakFromTable();
   testAdcLin();
+  testAdcLow();
+  testAdcLowOffset();
+  testVrefTail();
+  testLineAtZero();
   testLiveB();
   testAdaptiveReadout();
   std::cout << "range math tests passed\n";

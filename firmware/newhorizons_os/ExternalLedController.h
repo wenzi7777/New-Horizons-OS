@@ -21,6 +21,7 @@ enum class PowerAnimation : uint8_t;
 // systemSignal is already prioritized by updateLedState(); the remaining
 // fields drive the per-pixel / metering presets.
 struct ExternalLedInputs {
+  uint32_t streamWarnings = 0;  // StreamWarning::count(): the same events as the board LED
   LedSignal systemSignal = LedSignal::Online;
   bool wifiConnected = false;
   bool wifiBusy = false;   // WiFi setup or connecting in progress

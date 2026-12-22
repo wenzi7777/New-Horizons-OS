@@ -163,6 +163,10 @@ class RangeCompensator {
   size_t calTableRows() const { return static_cast<size_t>(__builtin_popcount(calRowMask_)); }
   size_t calTablePoints() const { return calPoints_; }
   bool calibrated() const { return calTableRows() > 0; }
+  // Calibrated, but without the low-end correction this firmware measures (a
+  // table from older firmware): it works, and reads small resistances less
+  // accurately until rfb_measure runs again.
+  bool calibrationOutdated() const { return calibrated() && adcLowRows() == 0; }
   // The lowest Vref anything here may use: kVrefMinMv, or the table's first
   // point when that is higher (a table measured before v2.12.0-beta.7 starts
   // at 100 mV; nothing extrapolates below it until rfb_measure runs again).
@@ -171,6 +175,23 @@ class RangeCompensator {
   // (kAdcLinParams mV at the interior kAdcLinKnotsMv; all 0 for other rows).
   size_t adcLinRows() const;
   const float* adcLinParams(size_t row) const { return row < kRows ? adcLin_[row] : nullptr; }
+  bool adcLinRow(size_t row) const { return row < kRows && (adcLinMask_ & (1UL << row)) != 0; }
+  // The low-end correction rfb_measure fits from its fine sweep (RangeMath
+  // adcLowFit), on top of adcLinParams; applied only on a row that has that
+  // one too. rowMask: rows with one; params[r]: kAdcLowParams mV at the interior
+  // kAdcLowKnotsMv. Persisted; dropped with the table (setCalTable, clearRfb).
+  // offFix / onFix [row][point]: mV added to g(B) / g(C) of each table point, which
+  // turns the single reading into the value of the readings around it (lineAtZero).
+  void setAdcLow(const float (*params)[kAdcLowParams], const float (*offFix)[kCalTableMaxPoints],
+                 const float (*onFix)[kCalTableMaxPoints], uint32_t rowMask);
+  // Off = the readout before v2.12.0-beta.9 (neither the low-end correction nor
+  // the smoothed table), to compare on one calibration. Not persisted: on at boot.
+  bool setAdcLowEnabled(bool on);
+  bool adcLowEnabled() const { return adcLowOn_; }
+  // g(mv) of a row as conductance uses it (mv itself without a correction).
+  float linearizedMv(size_t row, float mv) const { return adcLinRow(row) ? linMv(row, mv) : mv; }
+  size_t adcLowRows() const { return static_cast<size_t>(__builtin_popcount(adcLowMask_ & calRowMask_)); }
+  const float* adcLowParams(size_t row) const { return row < kRows ? adcLow_[row] : nullptr; }
 
   // The scan path. One pass over a frame is bracketed by beginFrame/endFrame.
   // process() returns what goes on the wire (mV or µS); adcMv, when given,
@@ -186,6 +207,7 @@ class RangeCompensator {
   // hdrBeginLevel moves the DAC (and waits kVrefSettleUs); false = nothing (more) to re-read.
   bool hdrBeginLevel(uint8_t level);
   uint32_t hdrColumns() const { return hdrColMask_; }
+  float vrefTailMv() const { return vrefTail_.at(micros(), kVrefTailTauUs); }
   bool hdrWants(size_t row, size_t col) const;
   float processReread(size_t row, size_t col, uint8_t colPin, float rawMv);
   void hdrEndLevel();
@@ -288,6 +310,18 @@ class RangeCompensator {
   float calOnLin_[kRows][kCalTableMaxPoints] = {};
   float adcLin_[kRows][kAdcLinParams] = {};
   uint32_t adcLinMask_ = 0;
+  float adcLow_[kRows][kAdcLowParams] = {};
+  uint32_t adcLowMask_ = 0;
+  bool adcLowOn_ = true;
+  // The table points' smoothing (setAdcLow), in 0.01 mV.
+  int16_t calOffFix_[kRows][kCalTableMaxPoints] = {};
+  int16_t calOnFix_[kRows][kCalTableMaxPoints] = {};
+  bool rowLow(size_t row) const { return adcLowOn_ && (adcLowMask_ & (1UL << row)) != 0; }
+  // g(x): the table's correction plus the low-end one (call only when rowLin(row)).
+  float linMv(size_t row, float mv) const {
+    const float y = adcLinearMv(mv, adcLin_[row]);
+    return rowLow(row) ? y + adcLowMv(mv, adcLow_[row]) : y;
+  }
   float leakV13_[kRows] = {0};
   bool leakValid_[kRows] = {false};
 
@@ -372,6 +406,7 @@ class RangeCompensator {
   uint16_t dacBase_ = 0;
   int8_t dacOffset_ = 0;
   float dacActualMv_ = 0.0f;
+  VrefTail vrefTail_;  // what the node still lacks of the last DAC steps
   uint32_t dacWritesSeen_ = 0;
   bool dacSettlePending_ = false;
   uint32_t dacSettleFromUs_ = 0;

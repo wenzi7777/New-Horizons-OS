@@ -49,8 +49,12 @@ String ControlServer::cmdStatus(const CommandContext& ctx) {
   // bigger than one control frame (~13 KB against 7680 B), so it travels
   // as a paged reply (EspNowResultPager.h), just as UDP splits it into
   // result_chunk datagrams.
-  String data = "{";
-  data.reserve(1536);
+  // Reserved at the size of the last one: growing 19 KB piece by piece needs a
+  // second block nearly as large each time it cannot grow in place.
+  static size_t lastBytes = 1536;
+  String data;
+  reserveIfFree(data, lastBytes + 512);
+  data += "{";
   bool first = true;
   jsonStringField(data, "device_uid", uid, first);
   jsonStringField(data, "device_name", String("NHOS-") + uid, first);
@@ -83,7 +87,8 @@ String ControlServer::cmdStatus(const CommandContext& ctx) {
                first);
   jsonRawField(data, "ota_rollback", boot_ ? boot_->otaRollbackStatusJson() : "{}", first);
   jsonRawField(data, "faults", faults_ ? faults_->statusJson() : "{}", first);
-  jsonRawField(data, "scheduler", scheduler_ ? scheduler_->statusJson() : "{}", first);
+  // Totals only: the task list is in task_list and sysmon.
+  jsonRawField(data, "scheduler", scheduler_ ? scheduler_->statusJson(false) : "{}", first);
   jsonRawField(data, "airtime", arbiter_ ? arbiter_->statusJson() : "{}", first);
   jsonRawField(data, "services", services_ ? services_->statusJson() : "{}", first);
   jsonRawField(data, "clock", clock_ ? clock_->statusJson() : "{}", first);
@@ -101,7 +106,8 @@ String ControlServer::cmdStatus(const CommandContext& ctx) {
   jsonRawField(data, "findme", findme_ ? findme_->statusJson() : "{}", first);
   jsonBoolField(data, "dev_mode", deviceConfig_ ? deviceConfig_->data().devMode : false, first);
   data += "}";
-  return ok(cmd, "status", data);
+  lastBytes = data.length();
+  return ok(cmd, "status", std::move(data));
 }
 
 // sensor_sample

@@ -25,6 +25,18 @@ CXX="${CXX:-c++}"
 
 "$BUILD_DIR/test_esp_now_frame"
 
+"$CXX" -std=c++17 -Wall -Wextra -Werror \
+  "$SCRIPT_DIR/test_stream_stall.cpp" \
+  -o "$BUILD_DIR/test_stream_stall"
+
+"$BUILD_DIR/test_stream_stall"
+
+"$CXX" -std=c++17 -Wall -Wextra -Werror \
+  "$SCRIPT_DIR/test_wifi_roam_policy.cpp" \
+  -o "$BUILD_DIR/test_wifi_roam_policy"
+
+"$BUILD_DIR/test_wifi_roam_policy"
+
 "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
   "$SCRIPT_DIR/test_ota_chunk_codec.cpp" \
   "$FIRMWARE_DIR/OtaChunkCodec.cpp" \

@@ -30,6 +30,19 @@ constexpr const char* kRfbStatusKey = "rfb_st";
 // The per-Vref calibration table (v2.6). A blob of another size (another
 // version or board) is ignored: the device is then uncalibrated.
 constexpr const char* kCalTableKey = "rng_ctbl";
+// The low-end ADC correction (v2.12.0-beta.9), fitted by rfb_measure with the table.
+constexpr const char* kAdcLowKey = "rng_alow";
+struct AdcLowBlob {
+  uint8_t version;
+  uint8_t rows;
+  uint8_t params;
+  uint8_t points;
+  uint32_t rowMask;
+  float h[kRows][kAdcLowParams];
+  int16_t offFix[kRows][kCalTableMaxPoints];  // 0.01 mV
+  int16_t onFix[kRows][kCalTableMaxPoints];
+};
+constexpr uint8_t kAdcLowVersion = 3;  // 1, 2: development builds (no smoothing; fit without the ADC offset)
 // v2.9: 12 points (up to 2000 mV) and, per row, which C points were extrapolated.
 struct CalTableBlob {
   uint8_t version;
@@ -189,6 +202,18 @@ void RangeCompensator::begin(Storage& storage) {
       status = rfb_[i] > 0.0f ? RfbRowStatus::Ok : RfbRowStatus::Unknown;
     }
     status_[i] = status;
+  }
+  // The low-end correction first: rebuildAdcLin() below uses it.
+  {
+    std::unique_ptr<AdcLowBlob> lb(new (std::nothrow) AdcLowBlob());
+    if (lb && prefs.getBytesLength(kAdcLowKey) == sizeof(*lb) &&
+        prefs.getBytes(kAdcLowKey, lb.get(), sizeof(*lb)) == sizeof(*lb) && lb->version == kAdcLowVersion &&
+        lb->rows == kRows && lb->params == kAdcLowParams && lb->points == kCalTableMaxPoints) {
+      memcpy(adcLow_, lb->h, sizeof(adcLow_));
+      memcpy(calOffFix_, lb->offFix, sizeof(calOffFix_));
+      memcpy(calOnFix_, lb->onFix, sizeof(calOnFix_));
+      adcLowMask_ = lb->rowMask;
+    }
   }
   // The calibration table. Must ascend, rows within the board.
   CalTableBlob& blob = gCalBlob;
@@ -415,7 +440,7 @@ void RangeCompensator::updateLiveB(size_t row, float idleMv, float vrefMv) {
     return;
   }
   const bool lin = adcLinOn_ && (adcLinMask_ & (1UL << row)) != 0;
-  const float mv = lin ? adcLinearMv(idleMv, adcLin_[row]) : idleMv;
+  const float mv = lin ? linMv(row, idleMv) : idleMv;
   liveB_[row].update(mv, vrefMv, calPointsMv_, lin ? calOffLin_[row] : calOff_[row], calPoints_);
 }
 
@@ -440,12 +465,18 @@ void RangeCompensator::rebuildAdcLin() {
         p[j] = 0.0f;
       }
     }
-    for (size_t i = 0; i < kCalTableMaxPoints; ++i) {
-      calOffLin_[r][i] = ok && i < calPoints_ ? adcLinearMv(calOff_[r][i], p) : calOff_[r][i];
-      calOnLin_[r][i] = ok && i < calPoints_ ? adcLinearMv(calOn_[r][i], p) : calOn_[r][i];
-    }
     if (ok) {
       adcLinMask_ |= (1UL << r);
+    } else {
+      adcLowMask_ &= ~(1UL << r);  // the low-end correction sits on top of this one
+    }
+    for (size_t i = 0; i < kCalTableMaxPoints; ++i) {
+      calOffLin_[r][i] = ok && i < calPoints_ ? linMv(r, calOff_[r][i]) : calOff_[r][i];
+      calOnLin_[r][i] = ok && i < calPoints_ ? linMv(r, calOn_[r][i]) : calOn_[r][i];
+      if (ok && i < calPoints_ && rowLow(r)) {
+        calOffLin_[r][i] += calOffFix_[r][i] * 0.01f;
+        calOnLin_[r][i] += calOnFix_[r][i] * 0.01f;
+      }
     }
   }
 }
@@ -512,11 +543,79 @@ void RangeCompensator::dropCalTable() {
   calPoints_ = 0;
   calRowMask_ = 0;
   adcLinMask_ = 0;
+  adcLowMask_ = 0;
+  memset(adcLow_, 0, sizeof(adcLow_));
+  memset(calOffFix_, 0, sizeof(calOffFix_));
+  memset(calOnFix_, 0, sizeof(calOnFix_));
   memset(calOnExtrap_, 0, sizeof(calOnExtrap_));
   rebuildGears();
   if (storage_ != nullptr && storage_->prefs().isKey(kCalTableKey)) {
     storage_->prefs().remove(kCalTableKey);
   }
+  if (storage_ != nullptr && storage_->prefs().isKey(kAdcLowKey)) {
+    storage_->prefs().remove(kAdcLowKey);
+  }
+}
+
+void RangeCompensator::setAdcLow(const float (*params)[kAdcLowParams], const float (*offFix)[kCalTableMaxPoints],
+                                 const float (*onFix)[kCalTableMaxPoints], uint32_t rowMask) {
+  adcLowMask_ = 0;
+  memset(adcLow_, 0, sizeof(adcLow_));
+  memset(calOffFix_, 0, sizeof(calOffFix_));
+  memset(calOnFix_, 0, sizeof(calOnFix_));
+  const auto centi = [](float mv) {
+    return static_cast<int16_t>(lroundf(constrain(mv, -300.0f, 300.0f) * 100.0f));
+  };
+  for (size_t r = 0; params != nullptr && r < kRows; ++r) {
+    if ((rowMask & adcLinMask_ & (1UL << r)) == 0) {
+      continue;
+    }
+    memcpy(adcLow_[r], params[r], sizeof(adcLow_[r]));
+    for (size_t i = 0; i < kCalTableMaxPoints; ++i) {
+      calOffFix_[r][i] = offFix != nullptr ? centi(offFix[r][i]) : 0;
+      calOnFix_[r][i] = onFix != nullptr ? centi(onFix[r][i]) : 0;
+    }
+    adcLowMask_ |= (1UL << r);
+  }
+  rebuildAdcLin();
+  rebuildGears();
+  if (storage_ == nullptr) {
+    return;
+  }
+  if (adcLowMask_ == 0) {
+    if (storage_->prefs().isKey(kAdcLowKey)) {
+      storage_->prefs().remove(kAdcLowKey);
+    }
+    return;
+  }
+  std::unique_ptr<AdcLowBlob> lb(new (std::nothrow) AdcLowBlob());
+  if (!lb) {
+    return;
+  }
+  lb->version = kAdcLowVersion;
+  lb->rows = static_cast<uint8_t>(kRows);
+  lb->params = static_cast<uint8_t>(kAdcLowParams);
+  lb->points = static_cast<uint8_t>(kCalTableMaxPoints);
+  lb->rowMask = adcLowMask_;
+  memcpy(lb->h, adcLow_, sizeof(lb->h));
+  memcpy(lb->offFix, calOffFix_, sizeof(lb->offFix));
+  memcpy(lb->onFix, calOnFix_, sizeof(lb->onFix));
+  storage_->prefs().putBytes(kAdcLowKey, lb.get(), sizeof(*lb));
+}
+
+bool RangeCompensator::setAdcLowEnabled(bool on) {
+  if (!enabled_) {
+    return false;
+  }
+  adcLowOn_ = on;
+  rebuildAdcLin();
+  rebuildGears();
+  // The shifts were kept in the other domain: start again.
+  for (size_t r = 0; r < kRows; ++r) {
+    liveB_[r].reset();
+  }
+  resetTracker();
+  return true;
 }
 
 void RangeCompensator::setCalTable(const float* pointsMv, size_t points,
@@ -639,7 +738,7 @@ float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, f
   const float* on = lin ? calOnLin_[row] : calOn_[row];
   const float readMv = rawMv;
   if (lin) {
-    rawMv = adcLinearMv(rawMv, adcLin_[row]);
+    rawMv = linMv(row, rawMv);
   }
   if (colPin == kLeakColumnPin) {
     // This row, with column 13 itself driven: what its idle self leaks later
@@ -650,7 +749,7 @@ float RangeCompensator::toConductance(size_t row, uint8_t colPin, float rawMv, f
       leakValid_[row] = true;
     }
   } else if (leakComp_ && rfb > 0.0f && leakValid_[row]) {
-    const float v13 = lin ? adcLinearMv(leakV13_[row], adcLin_[row]) : leakV13_[row];
+    const float v13 = lin ? linMv(row, leakV13_[row]) : leakV13_[row];
     // Column 13 was read at the frame's Vref: against B there, live B's shift included.
     const float shift13 = mode_ != RangeMode::Raw ? liveBShiftMv(row, vrefMv_) : 0.0f;
     float leak = hasTable ? leakFromTableMv(v13, vrefMv_, calPointsMv_, off, on, calPoints_, kLeakResistorOhm, shift13)
@@ -802,7 +901,8 @@ float RangeCompensator::processReread(size_t row, size_t col, uint8_t colPin, fl
   float policyMv = rawMv;
   if (frameAdaptive_) {
     CellStatus st = CellStatus::Ok;
-    value = adaptiveValue(row, colPin, rawMv, hdrVrefMv_, hdrActualMv_, true, st);
+    // At the Vref the node really had: the big step down leaves a tail.
+    value = adaptiveValue(row, colPin, rawMv, hdrVrefMv_, hdrActualMv_ + vrefTailMv(), true, st);
     setCellStatus(row, col, st);
     if (!isSaturatedMv(rawMv)) {
       policyMv = deditherMv(rawMv, vref_->codeMv(static_cast<uint16_t>(hdrVrefMv_ + 0.5f)), hdrActualMv_);
@@ -1091,7 +1191,7 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
   if (!haveB) {
     return 0.0f;
   }
-  float v = lin ? adcLinearMv(rawMv, adcLin_[row]) : rawMv;
+  float v = lin ? linMv(row, rawMv) : rawMv;
   if (colPin != kLeakColumnPin && leakComp_ && leakValid_[row]) {
     // Column 13's leak, the same for the row's every cell after it.
     if (rc.leakStamp != cacheStamp_ || rc.leakAt != leakActualMv_[row] || rc.leakV13 != leakV13_[row] ||
@@ -1104,7 +1204,7 @@ float RangeCompensator::adaptiveValue(size_t row, uint8_t colPin, float rawMv, f
       rc.c13 = 0.0f;
       rc.leakOk = calTableAt(rc.leakAt, calPointsMv_, off, on, calPoints_, rc.b13, rc.c13);
       if (rc.leakOk) {
-        const float v13 = lin ? adcLinearMv(rc.leakV13, adcLin_[row]) : rc.leakV13;
+        const float v13 = lin ? linMv(row, rc.leakV13) : rc.leakV13;
         rc.leak = leakFromTableMv(v13, rc.leakAt, calPointsMv_, off, on, calPoints_, kLeakResistorOhm,
                                   rc.leakB - rc.b13);
       }
@@ -1161,6 +1261,11 @@ bool RangeCompensator::writeDither(uint16_t baseMv, int8_t offset, uint32_t sett
   // down, at the floor (the table's first point) it shrinks.
   const bool ok = vref_->writeOffsetCodes(baseMv, offset, actual, kDitherAmplitudeCodes,
                                           static_cast<uint16_t>(tableFloorMv() + 0.5f));
+  if (ok && ours) {
+    vrefTail_.step(dacActualMv_, actual, micros(), kVrefTailPpm, kVrefTailTauUs);
+  } else {
+    vrefTail_ = VrefTail();  // where the node came from is not known
+  }
   dacValid_ = ok;
   dacBase_ = baseMv;
   dacOffset_ = offset;
@@ -1332,6 +1437,7 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
     }
     float v[kTrackerReads];
     int good = 0;
+    const float tail = vrefTailMv();
     for (int i = 0; i < kTrackerReads; ++i) {
       bool ok = true;
       const float mv = read(ctx, r, -1, &ok);
@@ -1345,10 +1451,10 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
     const bool lin = rowLin(r);
     float y = median3(v, good);
     if (lin) {
-      y = adcLinearMv(y, adcLin_[r]);
+      y = linMv(r, y);
     }
     const float beta = calTableSlope(em, calPointsMv_, lin ? calOffLin_[r] : calOff_[r], calPoints_);
-    const float x = beta * (actual - codeBase);
+    const float x = beta * (actual + tail - codeBase);
     const float yRef = entryTableB(r, use, lin);
     BaselineFit& f = tracker_->fit[r][use];
     f.add(x, y - yRef, nowMs);
@@ -1362,7 +1468,7 @@ void RangeCompensator::trackerSlot(TrackerReadFn read, void* ctx, size_t rows, b
       float d = read(ctx, r, readoutCfg_.diagCol, &ok);
       if (ok) {
         if (lin) {
-          d = adcLinearMv(d, adcLin_[r]);
+          d = linMv(r, d);
         }
         float k = 1.0f;
         if (!f.slope(k)) {
@@ -1591,6 +1697,8 @@ String RangeCompensator::statusJson() const {
   // table gave a correction.
   jsonBoolField(out, "adc_linearization", adcLinOn_, first);
   jsonUnsignedField(out, "adc_lin_rows", adcLinRows(), first);
+  jsonBoolField(out, "adc_low", adcLowOn_, first);
+  jsonUnsignedField(out, "adc_low_rows", adcLowRows(), first);
   // Live B: the switch and, per row, the shift in use at the current Vref
   // (mV, null while a row has none yet or no table).
   jsonBoolField(out, "live_b", liveBOn_, first);
@@ -1678,6 +1786,7 @@ String RangeCompensator::statusJson() const {
   jsonUnsignedField(out, "cal_table_rows", calTableRows(), first);
   jsonUnsignedField(out, "cal_table_points", calPoints_, first);
   jsonBoolField(out, "calibration_required", !calibrated(), first);
+  jsonBoolField(out, "calibration_outdated", calibrationOutdated(), first);
   String table = "[";
   String offsets = "[";
   String statuses = "[";

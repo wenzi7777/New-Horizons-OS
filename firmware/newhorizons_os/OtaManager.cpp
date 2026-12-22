@@ -126,9 +126,14 @@ String OtaManager::lastError() const {
   return lastError_;
 }
 
+// The library waits 120 s for a TLS handshake: on bad Wi-Fi the check at start-up
+// kept the device from answering anything for minutes (A6DC, 2026-12-22).
+static constexpr unsigned long kTlsHandshakeSeconds = 10;
+
 bool OtaManager::fetchManifest(const String& url, String& payload) {
   WiFiClientSecure client;
   trustPublicCertificateAuthorities(client);
+  client.setHandshakeTimeout(kTlsHandshakeSeconds);
   // 6s connect + 8s read, in single blocking calls -- see WatchdogPause.
   WatchdogPause watchdogPause;
   HTTPClient http;
@@ -178,6 +183,7 @@ bool OtaManager::parseManifest(const String& payload, UpdateInfo& out) {
 bool OtaManager::downloadAndApply(const UpdateInfo& info) {
   WiFiClientSecure client;
   trustPublicCertificateAuthorities(client);
+  client.setHandshakeTimeout(kTlsHandshakeSeconds);
   HTTPClient http;
   http.setTimeout(12000);
   http.setConnectTimeout(12000);
