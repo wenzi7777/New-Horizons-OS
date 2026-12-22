@@ -96,6 +96,12 @@ class AutoRangePolicy {
   // Where a cell of `row` with conductance gUs, read at gear `fromGear`, would
   // read at gear `g`. kAutoUnknownUs predicts above any rail.
   float predictMv(size_t row, size_t g, float gUs, size_t fromGear) const;
+  // The other way round: the conductance a reading at gear `g` stands for, by
+  // the table alone. For a cell that could not be measured (adaptive readout
+  // has no live B for a gear it just moved to): its value is 0, which taken as
+  // "nothing on it" sent auto range straight back up into the rail, every
+  // frame, so the live B never filled (16D4 with 2 kOhm, 2026-12-23).
+  float estimateUs(size_t row, size_t g, float rawMv) const;
 
   // HDR, during a frame. A cell read at the frame's gear wants a re-read when
   // it clipped or sits above earlyDropMv.

@@ -794,11 +794,11 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
     }
   }
   float value = 0.0f;
+  CellStatus st = CellStatus::Ok;
   // Auto range compares readings with fixed millivolts: a dithered one as if
   // read at the gear's own Vref (a clipped one stays clipped).
   float policyMv = rawMv;
   if (frameAdaptive_) {
-    CellStatus st = CellStatus::Ok;
     value = adaptiveValue(row, colPin, rawMv, vrefMv_, frameActualMv_, false, st);
     setCellStatus(row, col, st);
     if (!isSaturatedMv(rawMv)) {
@@ -811,10 +811,11 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
     const size_t i = row * frameCols_ + col;
     const bool counts = v2_->policy.rowInTable(row) && rfb > 0.0f;
     AutoCell& cell = v2_->cells[i];
-    cell.gUs = value;
     cell.rawMv = counts ? policyMv : 0.0f;
     cell.code = kCellMain;
     cell.gear = static_cast<uint8_t>(v2_->policy.gear());
+    // No measurement: the policy still needs to know what is on the cell.
+    cell.gUs = st == CellStatus::Invalid ? v2_->policy.estimateUs(row, cell.gear, policyMv) : value;
     if (counts && v2_->policy.wantsReread(policyMv)) {
       v2_->want[i] = 1;
       hdrColMask_ |= (1UL << col);
@@ -898,9 +899,9 @@ bool RangeCompensator::hdrWants(size_t row, size_t col) const {
 
 float RangeCompensator::processReread(size_t row, size_t col, uint8_t colPin, float rawMv) {
   float value = 0.0f;
+  CellStatus st = CellStatus::Ok;
   float policyMv = rawMv;
   if (frameAdaptive_) {
-    CellStatus st = CellStatus::Ok;
     // At the Vref the node really had: the big step down leaves a tail.
     value = adaptiveValue(row, colPin, rawMv, hdrVrefMv_, hdrActualMv_ + vrefTailMv(), true, st);
     setCellStatus(row, col, st);
@@ -912,7 +913,7 @@ float RangeCompensator::processReread(size_t row, size_t col, uint8_t colPin, fl
   }
   const size_t i = row * frameCols_ + col;
   AutoCell& cell = v2_->cells[i];
-  cell.gUs = value;
+  cell.gUs = st == CellStatus::Invalid ? v2_->policy.estimateUs(row, hdrGear_, policyMv) : value;
   cell.rawMv = policyMv;
   cell.code = hdrLevel_;
   cell.gear = hdrGear_;

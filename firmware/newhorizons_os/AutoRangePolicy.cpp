@@ -109,6 +109,16 @@ float AutoRangePolicy::predictMv(size_t row, size_t g, float gUs, size_t fromGea
   return atFrom * table_.pointsMv[g] / table_.pointsMv[fromGear];
 }
 
+float AutoRangePolicy::estimateUs(size_t row, size_t g, float rawMv) const {
+  if (!rowInTable(row) || g >= table_.points) {
+    return 0.0f;
+  }
+  const float span = table_.on[row][g] - table_.off[row][g];
+  const float live = table_.shift != nullptr ? table_.shift[row][g] : 0.0f;
+  const float signal = rawMv - table_.off[row][g] - live;
+  return span > 0.0f && signal > 0.0f ? signal / span * kCalUs : 0.0f;
+}
+
 bool AutoRangePolicy::wantsReread(float rawMv) const {
   if (!config_.hdr) {
     return false;

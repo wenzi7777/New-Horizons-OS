@@ -142,6 +142,45 @@ void testClipDropThenSettle() {
   assert(p.decisions(AutoDecision::ClipDrop) == 1);
 }
 
+// Adaptive readout has no value yet for the first frames at a new gear. With
+// the estimate from the raw reading a heavy cell settles; taken as 0 the gear
+// went up into the rail and down again every frame.
+void testUnmeasuredCellSettles(bool hdr, size_t heavy) {
+  AutoRangePolicy& p = *fresh(hdr);
+  p.setGear(10, 0);  // 1400
+  float g[kN] = {};
+  for (size_t c = 0; c < heavy; ++c) g[kC + c] = 500.0f;  // 2 kOhm
+  AutoPolicyConfig cfg = p.config();
+  cfg.hdrMaxCols = 2;
+  p.configure(cfg);
+  AutoCell cells[kN];
+  size_t last = p.gear(), sameFor = 0, moves = 0;
+  for (uint32_t t = 16; t < 5000; t += 16) {
+    const size_t gear = p.gear();
+    sameFor = gear == last ? sameFor + 1 : 0;
+    last = gear;
+    frame(cells, g, gear);
+    if (sameFor < 8) {  // no live B at this gear yet
+      for (size_t i = 0; i < kN; ++i) cells[i].gUs = p.estimateUs(i / kC, gear, cells[i].rawMv);
+    }
+    p.endFrame(cells, kR, kC, t);
+    moves += p.gear() != gear;
+  }
+  // 200: 190 + 2000 = 2190 <= 2400; 250 reads 2740.
+  assert(p.gearMv(p.gear()) == 200.0f);
+  assert(moves <= 3);
+}
+
+void testEstimate() {
+  AutoRangePolicy& p = *fresh(false);
+  for (size_t gear : {0, 3, 9}) {
+    assert(std::fabs(p.estimateUs(1, gear, read(1, gear, 30.0f).rawMv) - 30.0f) < 0.01f);
+  }
+  assert(p.estimateUs(1, 3, 10.0f) == 0.0f);  // below B
+  p.setTable(table(0x3));
+  assert(p.estimateUs(2, 3, 1000.0f) == 0.0f);  // no table
+}
+
 void testEarlyDrop() {
   AutoRangePolicy& p = *fresh(false);
   p.setGear(9, 0);  // 1000
@@ -257,6 +296,9 @@ int main() {
   testRaiseInSteps();
   testRaiseStopsAtTarget();
   testClipDropThenSettle();
+  testUnmeasuredCellSettles(false, 1);
+  testUnmeasuredCellSettles(true, 3);  // more columns than HDR re-reads
+  testEstimate();
   testEarlyDrop();
   testHdrKeepsTheGear();
   testHdrOverBudget();
