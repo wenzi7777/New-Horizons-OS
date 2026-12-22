@@ -23,6 +23,7 @@ class WifiRoamPolicy {
   static constexpr int kBetterDb = 8;
   static constexpr uint32_t kSampleMs = 1000;
   static constexpr uint32_t kWeakForMs = 8000;
+  static constexpr uint32_t kLostForMs = 10000;
   static constexpr uint32_t kFirstRetryMs = 60000;
   static constexpr uint32_t kMaxRetryMs = 600000;
 
@@ -61,6 +62,32 @@ class WifiRoamPolicy {
   }
   // bestRssi: the strongest other AP of this network (0 = none).
   bool shouldMove(int bestRssi) const { return bestRssi != 0 && bestRssi >= smooth_ + kBetterDb; }
+  // The relay stopped answering while Wi-Fi still says connected: the AP may
+  // carry nothing (WifiApAvoid.h). True: ask the router, and leave if it is
+  // silent too -- the relay may just have been closed. Backs off like the
+  // search above.
+  bool shouldLeave(bool relayLost, uint32_t nowMs) {
+    if (!relayLost) {
+      if (lost_) {
+        lost_ = false;
+        foundMs_ = nowMs;
+      }
+      if (leaveRetryMs_ != 0 && nowMs - foundMs_ >= kFirstRetryMs) {
+        leaveRetryMs_ = 0;
+      }
+      return false;
+    }
+    if (!lost_) {
+      lost_ = true;
+      lostSinceMs_ = nowMs;
+    }
+    if (nowMs - lostSinceMs_ < kLostForMs || (leaveRetryMs_ != 0 && nowMs - leaveMs_ < leaveRetryMs_)) {
+      return false;
+    }
+    leaveMs_ = nowMs;
+    leaveRetryMs_ = leaveRetryMs_ == 0 ? kFirstRetryMs : (leaveRetryMs_ * 2 > kMaxRetryMs ? kMaxRetryMs : leaveRetryMs_ * 2);
+    return true;
+  }
   // The link changed (moved, or lost and found): its RSSI starts over. The
   // retry wait stays, so two APs of similar strength cannot trade the device.
   void linkChanged() {
@@ -76,6 +103,11 @@ class WifiRoamPolicy {
   uint32_t weakSinceMs_ = 0;
   uint32_t scanMs_ = 0;
   uint32_t retryMs_ = 0;
+  bool lost_ = false;
+  uint32_t lostSinceMs_ = 0;
+  uint32_t foundMs_ = 0;
+  uint32_t leaveMs_ = 0;
+  uint32_t leaveRetryMs_ = 0;
 };
 
 }  // namespace nhos

@@ -6,6 +6,7 @@
 #include "Config.h"
 #include "SetupPortal.h"
 #include "Storage.h"
+#include "WifiApAvoid.h"
 #include "WifiRoamPolicy.h"
 
 namespace nhos {
@@ -16,6 +17,12 @@ class WifiManager {
  public:
   bool begin(Storage& storage, DeviceConfig& deviceConfig, bool forceSetupPortal = false);
   void service();
+  // Whether a relay is attached, and whether it stopped answering (FindMe).
+  // Told on every pass: the only sign that a joined AP carries nothing.
+  void noteRelay(bool attached, bool lost) {
+    relayAttached_ = attached;
+    relayLost_ = lost;
+  }
   void suspend();
   void resume();
   bool isConnected() const;
@@ -45,10 +52,19 @@ class WifiManager {
   bool scanFailed() const { return scanFailed_; }
 
  private:
-  bool connectStored();
+  // Joins the saved network, up to 8 s for each AP tried. With tries > 1 an
+  // AP that gives no address is followed by the next best one.
+  bool connectStored(int tries = 1);
   void setUpStation();
-  // Scans (about 2 s) and returns the channel of the strongest AP named ssid, 0 = none.
-  int32_t strongestAp(const String& ssid, uint8_t bssid[6]);
+  struct ApChoice {
+    uint8_t bssid[6] = {0};
+    int32_t channel = 0;  // 0 = none
+    int rssi = 0;
+  };
+  // Scans (about 2 s) for the two best APs named ssid: the strongest ones,
+  // those that failed lately last.
+  void bestAps(const String& ssid, ApChoice out[2]);
+  void apFailed(const uint8_t bssid[6], const char* why);
   // The STA's own state, also while wired (isConnected() is false then).
   bool staUp() const;
   void serviceWired();
@@ -93,7 +109,12 @@ class WifiManager {
   void roamTo(const uint8_t* bssid, int32_t channel);
   WifiRoamPolicy roam_;
   bool roamScan_ = false;
+  bool leaveScan_ = false;  // this roam scan is to leave an AP that carries nothing
   uint32_t roams_ = 0;
+  WifiApAvoid avoid_;
+  bool relayAttached_ = false;
+  bool relayLost_ = false;
+  uint32_t workingSinceMs_ = 0;  // relay answering on this AP since; 0 = not
 };
 
 }  // namespace nhos

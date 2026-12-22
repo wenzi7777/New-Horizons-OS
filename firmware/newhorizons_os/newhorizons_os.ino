@@ -751,7 +751,10 @@ void taskEspNow() {
   espNowTransport->service();
 }
 
-void taskWifi() { wifi.service(); }
+void taskWifi() {
+  wifi.noteRelay(findme.hasGateway(), findme.relayLost());
+  wifi.service();
+}
 
 void taskFindMe() {
   findme.setModeName(bootMode.modeName());

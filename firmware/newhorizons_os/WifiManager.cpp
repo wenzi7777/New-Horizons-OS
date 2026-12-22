@@ -8,6 +8,7 @@
 #include "JsonUtils.h"
 
 #include <esp_mac.h>
+#include <ping/ping_sock.h>
 
 namespace nhos {
 
@@ -16,6 +17,45 @@ namespace {
 volatile uint32_t gDisconnects = 0;
 volatile uint32_t gLastDisconnectReason = 0;  // wifi_err_reason_t
 volatile uint32_t gAssociatedMs = 0;           // joined an AP at this time; 0 = not joined
+uint8_t gAssociatedBssid[6] = {0};             // that AP; written before gAssociatedMs
+
+// A few pings to the router, to tell an AP that carries nothing from a relay
+// that was closed. Runs in esp_ping's own task; the callbacks write these.
+constexpr uint32_t kProbePings = 5;
+constexpr uint32_t kProbeAlive = 3;  // this many answers: the AP works
+enum class Probe : uint8_t { Idle, Running, Done };
+volatile Probe gProbe = Probe::Idle;
+volatile uint32_t gProbeReplies = 0;
+
+bool startRouterProbe() {
+  const IPAddress router = WiFi.gatewayIP();
+  if (gProbe != Probe::Idle || router == IPAddress()) {
+    return false;
+  }
+  esp_ping_config_t config = ESP_PING_DEFAULT_CONFIG();
+  config.count = kProbePings;
+  config.interval_ms = 300;
+  config.timeout_ms = 1000;
+  IP_ADDR4(&config.target_addr, router[0], router[1], router[2], router[3]);
+  esp_ping_callbacks_t callbacks = {};
+  callbacks.on_ping_success = [](esp_ping_handle_t, void*) { gProbeReplies = gProbeReplies + 1; };
+  callbacks.on_ping_end = [](esp_ping_handle_t handle, void*) {
+    esp_ping_delete_session(handle);
+    gProbe = Probe::Done;
+  };
+  esp_ping_handle_t handle = nullptr;
+  if (esp_ping_new_session(&config, &callbacks, &handle) != ESP_OK) {
+    return false;
+  }
+  gProbeReplies = 0;
+  gProbe = Probe::Running;
+  if (esp_ping_start(handle) != ESP_OK) {
+    esp_ping_delete_session(handle);
+    gProbe = Probe::Idle;
+    return false;
+  }
+  return true;
+}
 }  // namespace
 
 void WifiManager::setUpStation() {
@@ -39,6 +79,7 @@ void WifiManager::setUpStation() {
       [](arduino_event_id_t, arduino_event_info_t info) {
         const auto& c = info.wifi_sta_connected;
         const uint32_t now = millis();
+        memcpy(gAssociatedBssid, c.bssid, sizeof(gAssociatedBssid));
         gAssociatedMs = now != 0 ? now : 1;
         Serial.printf("wifi_sta_associated ap=%02X:%02X channel=%u\n", c.bssid[4], c.bssid[5],
                       static_cast<unsigned>(c.channel));
@@ -63,7 +104,7 @@ bool WifiManager::begin(Storage& storage, DeviceConfig& deviceConfig, bool force
     startSetupAp();
     return false;
   }
-  if (connectStored()) {
+  if (connectStored(2)) {
     setupActive_ = false;
     Serial.print(F("wifi_sta_connected ip="));
     Serial.println(WiFi.localIP());
@@ -92,6 +133,7 @@ void WifiManager::service() {
   if (isConnected()) {
     if (disconnectedSinceMs_ != 0) {
       disconnectedSinceMs_ = 0;
+      workingSinceMs_ = 0;
       roam_.linkChanged();
     }
     serviceRoam();
@@ -123,6 +165,9 @@ void WifiManager::service() {
   const uint32_t associated = gAssociatedMs;
   if (associated != 0 && now - associated < kWifiAddressMs) {
     return;
+  }
+  if (associated != 0) {
+    apFailed(gAssociatedBssid, "no_address");
   }
   lastReconnectMs_ = now;
   connectStored();
@@ -249,6 +294,7 @@ bool WifiManager::applyCredentials(const String& ssid, const String& password) {
   storage_->putString("wifi_ssid", ssid);
   storage_->putString("wifi_pass", password);
   rejoinChannel_ = 0;  // possibly another network now
+  avoid_.clear();
   if (wired_) {
     // Test the network now (the radio comes on for it), then off again:
     // the device joins it for real once unplugged.
@@ -338,7 +384,9 @@ void WifiManager::collectScan() {
   }
   scanning_ = false;
   const bool roamScan = roamScan_;
+  const bool leaving = leaveScan_;
   roamScan_ = false;
+  leaveScan_ = false;
   if (wired_) {
     radioOnSinceMs_ = millis();  // the idle timer starts when the scan ends
   }
@@ -349,7 +397,9 @@ void WifiManager::collectScan() {
   scanFailed_ = false;
   std::vector<WifiScanEntry> raw;
   raw.reserve(count);
-  // The strongest other AP of the network in use, for serviceRoam().
+  // The strongest other AP of the network in use, for serviceRoam(); not one
+  // that failed lately.
+  const uint32_t now = millis();
   const bool roaming = roamScan && isConnected();
   const String ownSsid = roaming ? WiFi.SSID() : String();
   uint8_t ownBssid[6] = {0};
@@ -372,7 +422,7 @@ void WifiManager::collectScan() {
                     memcmp(bssid, ownBssid, sizeof(ownBssid)) == 0 ? " current" : "");
     }
     if (roaming && bssid != nullptr && WiFi.SSID(i) == ownSsid && memcmp(bssid, ownBssid, sizeof(ownBssid)) != 0 &&
-        (bestRssi == 0 || entry.rssi > bestRssi)) {
+        !avoid_.avoided(bssid, now) && (bestRssi == 0 || entry.rssi > bestRssi)) {
       memcpy(bestBssid, bssid, sizeof(bestBssid));
       bestRssi = entry.rssi;
       bestChannel = WiFi.channel(i);
@@ -380,14 +430,40 @@ void WifiManager::collectScan() {
   }
   WiFi.scanDelete();
   networks_ = tidyWifiScan(raw, kWifiMaxListedNetworks);
-  if (roaming && roam_.shouldMove(bestRssi)) {
+  if (roaming && leaving) {
+    // Still silent now that the scan is done, and there is somewhere to go.
+    if (relayLost_ && bestRssi != 0 && bestRssi >= WifiApAvoid::kUsableDbm) {
+      apFailed(ownBssid, "router_silent");
+      roamTo(bestBssid, bestChannel);
+    }
+  } else if (roaming && roam_.shouldMove(bestRssi)) {
     roamTo(bestBssid, bestChannel);
   }
 }
 
 void WifiManager::serviceRoam() {
   const uint32_t now = millis();
-  if (scanning_ || !roam_.takeSample(now) || !roam_.shouldScan(WiFi.RSSI(), now)) {
+  if (scanning_ || !roam_.takeSample(now)) {
+    return;
+  }
+  if (!relayAttached_ || relayLost_) {
+    workingSinceMs_ = 0;
+  } else if (workingSinceMs_ == 0) {
+    workingSinceMs_ = now != 0 ? now : 1;
+  } else if (now - workingSinceMs_ >= 60000 && WiFi.BSSID() != nullptr) {
+    avoid_.worked(WiFi.BSSID());
+    workingSinceMs_ = now != 0 ? now : 1;
+  }
+  leaveScan_ = false;
+  if (gProbe == Probe::Done) {
+    const uint32_t replies = gProbeReplies;
+    gProbe = Probe::Idle;
+    Serial.printf("wifi_router_probe replies=%u/%u\n", static_cast<unsigned>(replies), static_cast<unsigned>(kProbePings));
+    leaveScan_ = relayLost_ && replies < kProbeAlive;
+  } else if (roam_.shouldLeave(relayAttached_ && relayLost_, now)) {
+    startRouterProbe();
+  }
+  if (!leaveScan_ && !roam_.shouldScan(WiFi.RSSI(), now)) {
     return;
   }
   roamScan_ = WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) == WIFI_SCAN_RUNNING;
@@ -453,12 +529,13 @@ void WifiManager::macBytes(uint8_t out[6]) const {
   memcpy(out, mac, sizeof(mac));
 }
 
-int32_t WifiManager::strongestAp(const String& ssid, uint8_t bssid[6]) {
+void WifiManager::bestAps(const String& ssid, ApChoice out[2]) {
   WiFi.disconnect(false, false);  // a pending association makes the scan fail
   scanning_ = false;
   roamScan_ = false;
+  leaveScan_ = false;
   if (WiFi.scanNetworks(true, false, false, kWifiScanMsPerChannel) != WIFI_SCAN_RUNNING) {
-    return 0;
+    return;
   }
   const uint32_t start = millis();
   int16_t count = WiFi.scanComplete();
@@ -467,26 +544,44 @@ int32_t WifiManager::strongestAp(const String& ssid, uint8_t bssid[6]) {
     delay(20);
     count = WiFi.scanComplete();
   }
-  int best = 0;
-  int32_t channel = 0;
+  const uint32_t now = millis();
+  int rank[2] = {0, 0};
   for (int16_t i = 0; i < count; ++i) {
     const uint8_t* ap = WiFi.BSSID(i);
     if (ap == nullptr || WiFi.SSID(i) != ssid) {
       continue;
     }
-    const int rssi = WiFi.RSSI(i);
-    Serial.printf("wifi_ap ap=%02X:%02X channel=%d rssi=%d\n", ap[4], ap[5], static_cast<int>(WiFi.channel(i)), rssi);
-    if (best == 0 || rssi > best) {
-      best = rssi;
-      channel = WiFi.channel(i);
-      memcpy(bssid, ap, 6);
+    ApChoice c;
+    memcpy(c.bssid, ap, sizeof(c.bssid));
+    c.channel = WiFi.channel(i);
+    c.rssi = WiFi.RSSI(i);
+    const int r = avoid_.rank(ap, c.rssi, now);
+    Serial.printf("wifi_ap ap=%02X:%02X channel=%d rssi=%d%s\n", ap[4], ap[5], static_cast<int>(c.channel), c.rssi,
+                  avoid_.avoided(ap, now) ? " avoided" : "");
+    if (out[0].channel == 0 || r > rank[0]) {
+      out[1] = out[0];
+      rank[1] = rank[0];
+      out[0] = c;
+      rank[0] = r;
+    } else if (out[1].channel == 0 || r > rank[1]) {
+      out[1] = c;
+      rank[1] = r;
     }
   }
   WiFi.scanDelete();
-  return channel;
 }
 
-bool WifiManager::connectStored() {
+void WifiManager::apFailed(const uint8_t bssid[6], const char* why) {
+  char line[64];
+  snprintf(line, sizeof(line), "wifi_ap_failed ap=%02X:%02X %s", bssid[4], bssid[5], why);
+  Serial.println(line);
+  if (!avoid_.avoided(bssid, millis())) {
+    logWarn(line);
+  }
+  avoid_.failed(bssid, millis());
+}
+
+bool WifiManager::connectStored(int tries) {
   if (!storage_) {
     return false;
   }
@@ -502,23 +597,34 @@ bool WifiManager::connectStored() {
   // The strongest AP with this name. Left to itself the core joins the first
   // one it hears, on a mesh often not the nearest; its all-channel mode took
   // past the 8 s below (2026-12-22).
-  uint8_t bssid[6] = {0};
-  const int32_t channel = strongestAp(ssid, bssid);
-  if (channel > 0) {
-    WiFi.begin(ssid.c_str(), password.c_str(), channel, bssid);
-  } else {
-    WiFi.begin(ssid.c_str(), password.c_str());  // hidden, or not heard this time
-  }
-  const uint32_t start = millis();
-  while (millis() - start < 8000) {
-    if (staUp()) {
-      return true;
+  ApChoice aps[2];
+  bestAps(ssid, aps);
+  for (int i = 0; i < tries && i < 2; ++i) {
+    const ApChoice& ap = aps[i];
+    if (i > 0 && (ap.channel == 0 || ap.rssi < WifiApAvoid::kUsableDbm)) {
+      break;
     }
-    // Reached from the setup portal's form handler inside wifi.service(),
-    // i.e. from loop() with the 5s task WDT armed -- an 8s association
-    // attempt would otherwise reboot the device mid-provisioning.
-    watchdogFeed();
-    delay(50);
+    if (ap.channel > 0) {
+      WiFi.begin(ssid.c_str(), password.c_str(), ap.channel, ap.bssid);
+    } else {
+      WiFi.begin(ssid.c_str(), password.c_str());  // hidden, or not heard this time
+    }
+    const uint32_t start = millis();
+    while (millis() - start < 8000) {
+      if (staUp()) {
+        return true;
+      }
+      // Reached from the setup portal's form handler inside wifi.service(),
+      // i.e. from loop() with the 5s task WDT armed -- an 8s association
+      // attempt would otherwise reboot the device mid-provisioning.
+      watchdogFeed();
+      delay(50);
+    }
+    // Only an AP that let the device in: no answer at all, or a wrong
+    // password, says nothing about which AP to use.
+    if (ap.channel > 0 && gAssociatedMs != 0) {
+      apFailed(ap.bssid, "no_address");
+    }
   }
   return false;
 }

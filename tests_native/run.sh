@@ -37,6 +37,12 @@ CXX="${CXX:-c++}"
 
 "$BUILD_DIR/test_wifi_roam_policy"
 
+"$CXX" -std=c++17 -Wall -Wextra -Werror \
+  "$SCRIPT_DIR/test_wifi_ap_avoid.cpp" \
+  -o "$BUILD_DIR/test_wifi_ap_avoid"
+
+"$BUILD_DIR/test_wifi_ap_avoid"
+
 "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$CORE_DIR" \
   "$SCRIPT_DIR/test_ota_chunk_codec.cpp" \
   "$FIRMWARE_DIR/OtaChunkCodec.cpp" \
