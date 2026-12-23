@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <esp_now.h>
 
+#include <atomic>
+
 #include "EspNowFrame.h"
 
 namespace nhos {
@@ -65,6 +67,17 @@ class AirtimeArbiter {
   // through here so airtime is accounted per class.
   esp_err_t send(AirtimeClass cls, const uint8_t* mac, const uint8_t* data, size_t len);
 
+  // esp_now_send()'s result callback says nothing about whose packet it is.
+  // A sender that waits for its own callback (the command reply's
+  // stop-and-wait) first waits for quiet(): every packet accepted so far has
+  // reported back. noteSent() is called from that callback; forgetInFlight()
+  // is for a waiter whose callback never came.
+  bool quiet() const { return inFlight_.load() == 0; }
+  void noteSent();
+  void forgetInFlight() { inFlight_.store(0); }
+  // Spins until quiet(), at most maxUs. False when it was not by then.
+  bool waitQuiet(uint32_t maxUs) const;
+
   // Hands a whole fragment array over to be paced out across service()
   // calls. Returns false if a burst is already draining.
   bool beginPacedBurst(AirtimeClass cls, const uint8_t* mac, const EspNowFragment* frags,
@@ -95,6 +108,7 @@ class AirtimeArbiter {
 
   Claimant claimants_[static_cast<uint8_t>(AirtimeClass::Count)];
   Counters counters_[static_cast<uint8_t>(AirtimeClass::Count)];
+  std::atomic<int32_t> inFlight_{0};
 
   // One shared burst buffer for the whole firmware. ~7.7KB, so it is
   // deliberately not duplicated per caller -- EspNowOtaReceiver used to

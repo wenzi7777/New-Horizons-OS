@@ -34,6 +34,7 @@ bool AirtimeArbiter::canClaim(AirtimeClass cls) const {
 
 esp_err_t AirtimeArbiter::send(AirtimeClass cls, const uint8_t* mac, const uint8_t* data,
                                size_t len) {
+  inFlight_.fetch_add(1);  // before the send: the callback may run first
   const esp_err_t err = esp_now_send(mac, data, len);
   const uint8_t index = static_cast<uint8_t>(cls);
   if (index < static_cast<uint8_t>(AirtimeClass::Count)) {
@@ -47,7 +48,27 @@ esp_err_t AirtimeArbiter::send(AirtimeClass cls, const uint8_t* mac, const uint8
       ++counters.failures;
     }
   }
+  if (err != ESP_OK) {
+    noteSent();  // no callback will come
+  }
   return err;
+}
+
+void AirtimeArbiter::noteSent() {
+  // Not below zero: forgetInFlight() may have written off a late one.
+  int32_t current = inFlight_.load();
+  while (current > 0 && !inFlight_.compare_exchange_weak(current, current - 1)) {
+  }
+}
+
+bool AirtimeArbiter::waitQuiet(uint32_t maxUs) const {
+  const uint32_t startUs = micros();
+  while (!quiet()) {
+    if (micros() - startUs >= maxUs) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool AirtimeArbiter::beginPacedBurst(AirtimeClass cls, const uint8_t* mac,

@@ -152,6 +152,11 @@ class MatrixScanner {
   // Returns the packets sent.
   size_t drainQueuedPackets(StreamTransport& transport);
   void recordUdpSend(bool ok, uint32_t durationUs);
+  // Called in a scan before each column, while no column is driven and no
+  // reading is under way: where ESP-NOW may send. Null: no gap.
+  void setScanGapHook(void (*hook)()) { scanGapHook_ = hook; }
+  // Frames the ESP-NOW transport took and then gave up (its running total).
+  void setTransportLostFrames(uint32_t frames) { transportLost_ = frames; }
   ScanHealth health() const;
   String healthJson() const;
   String matrixShapeJson() const;
@@ -233,6 +238,8 @@ class MatrixScanner {
   uint32_t udpSendFailures_ = 0;
   uint32_t lastUdpSendUs_ = 0;
   uint32_t unbufferedLost_ = 0;
+  uint32_t transportLost_ = 0;
+  void (*scanGapHook_)() = nullptr;
   SendStall sendStall_;
   volatile float lastPeak01_ = 0.0f;
   volatile uint16_t lastActiveCells_ = 0;

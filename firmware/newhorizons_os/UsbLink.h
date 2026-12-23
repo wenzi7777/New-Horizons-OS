@@ -112,6 +112,7 @@ class LinkedStreamTransport : public StreamTransport {
     usb_ = usb;
   }
   bool ready() const override;
+  bool busy() const override;
   bool sendFrame(const uint8_t* data, size_t len) override;
 
  private:

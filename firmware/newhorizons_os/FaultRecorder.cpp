@@ -42,9 +42,8 @@ void FaultRecorder::begin() {
   lastBootCrashed_ = isCrashReason(lastResetReason_);
 
   // The dump is deliberately NOT erased here: it stays in flash so it can be
-  // pulled off the device afterwards. A fresh panic overwrites it anyway, and
-  // a stale one is never read because the summary is only consulted on a boot
-  // that actually followed a crash.
+  // pulled off the device afterwards. A fresh panic overwrites it, but a reset
+  // that writes none leaves an older run's behind -- see writesCoreDump().
   size_t addr = 0;
   size_t size = 0;
   if (esp_core_dump_image_get(&addr, &size) == ESP_OK && size > 0) {
@@ -60,9 +59,11 @@ void FaultRecorder::begin() {
   record.valid = true;
   record.bootId = bootId_ - 1;  // the run that died, not this one
   record.reason = lastResetReason_;
-  record.coreDumpBytes = static_cast<uint32_t>(coreDumpBytes_);
   copyField(record.version, sizeof(record.version), kFirmwareVersion);
-  captureCoreDumpSummary(record);
+  if (writesCoreDump(lastResetReason_)) {
+    record.coreDumpBytes = static_cast<uint32_t>(coreDumpBytes_);
+    captureCoreDumpSummary(record);
+  }
   pushRecord(record);
 }
 
@@ -77,6 +78,19 @@ bool FaultRecorder::isCrashReason(uint8_t reason) {
     default:
       // POWERON / SW (our own ESP.restart()) / DEEPSLEEP / EXT / USB / JTAG
       // are all intentional ways to end a run.
+      return false;
+  }
+}
+
+bool FaultRecorder::writesCoreDump(uint8_t reason) {
+  switch (static_cast<esp_reset_reason_t>(reason)) {
+    case ESP_RST_PANIC:
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+      return true;
+    default:
+      // The RTC watchdog (other_wdt) and a brownout reset the chip without
+      // reaching the panic handler. Any dump in flash is an older run's.
       return false;
   }
 }

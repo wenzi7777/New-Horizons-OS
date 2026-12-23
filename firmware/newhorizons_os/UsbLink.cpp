@@ -354,6 +354,11 @@ bool LinkedStreamTransport::ready() const {
   return base_ != nullptr && base_->ready();
 }
 
+bool LinkedStreamTransport::busy() const {
+  // The cable takes a frame at once.
+  return !(usb_ && usb_->open()) && base_ != nullptr && base_->busy();
+}
+
 bool LinkedStreamTransport::sendFrame(const uint8_t* data, size_t len) {
   if (usb_ && usb_->open()) {
     if (len == kEspNowTimeReqLen && data[0] == kEspNowTimeReqMagic) {

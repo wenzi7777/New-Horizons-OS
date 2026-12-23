@@ -39,6 +39,8 @@ class FaultRecorder {
   static const char* resetReasonName(uint8_t reason);
   // Reset reasons that mean "this run did not end on purpose".
   static bool isCrashReason(uint8_t reason);
+  // Of those, the ones that end in the panic handler, which writes the dump.
+  static bool writesCoreDump(uint8_t reason);
 
   // Raw core dump, kept in flash for offline `esp-coredump` analysis. Served
   // through the existing file_read_chunk path rather than a new command.

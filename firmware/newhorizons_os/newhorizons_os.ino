@@ -175,6 +175,7 @@ void onEspNowTimeResponse(const uint8_t* data, size_t len, int64_t t4MonoUs, voi
 // control-response fragment loss (see EspNowPairing.cpp's serviceCommand())
 // is happening here vs. somewhere else.
 void onEspNowSent(const esp_now_send_info_t* /*info*/, esp_now_send_status_t status) {
+  airtime->noteSent();
   espNowPairing->handleSendStatus(status == ESP_NOW_SEND_SUCCESS);
 }
 
@@ -745,10 +746,23 @@ void taskEspNow() {
   }
   espNowPairing->service();
   espNowOtaReceiver->service();
-  // Before the stream transport, so a higher-priority paced burst keeps
-  // making progress rather than queueing behind sensor frames.
   airtime->service();
   espNowTransport->service();
+  scanner.setTransportLostFrames(espNowTransport->lostFrames());
+}
+
+// A scan gap (MatrixScanner::setScanGapHook()): one fragment may go, and the
+// scan pauses while the driver takes it over -- see EspNowStreamTransport.h.
+void espNowScanGap() {
+  constexpr uint32_t kHandoverUs = 200;
+  if (usbLink.open()) {
+    return;
+  }
+  const bool quietBefore = airtime->quiet();
+  espNowTransport->service();
+  if (quietBefore) {
+    airtime->waitQuiet(kHandoverUs);  // returns at once when nothing was sent
+  }
 }
 
 void taskWifi() {
@@ -816,7 +830,10 @@ void updateLedState() {
     lastAttachGeneration = attachGeneration;
     attachSettleUntilMs = nowMs + kAttachSettleMs;
   }
-  const bool attachSettling = static_cast<int32_t>(attachSettleUntilMs - nowMs) > 0;
+  // Over ESP-NOW the Hub sets the pace and every command reply takes the radio,
+  // so a lost frame is ordinary: counted in scan_health, no light.
+  const bool attachSettling = (espNowMode && !usbLink.open()) ||
+                              static_cast<int32_t>(attachSettleUntilMs - nowMs) > 0;
   // Frames lost while finding a Gateway/Hub are startup history, not an
   // operator-facing warning: the search breathe stays until one is attached.
   if (streamWarning.update(health.lostFrames, health.overrunFrames, transportAttached, attachSettling, nowMs)) {
@@ -1390,6 +1407,7 @@ void setup() {
     esp_now_register_recv_cb(onEspNowRecv);
     esp_now_register_send_cb(onEspNowSent);
     espNowTransport->attach(*espNowPairing);
+    scanner.setScanGapHook(&espNowScanGap);
     activeTransport = espNowTransport;
     logBoot("boot_stage=espnow_pairing_ready");
   } else {

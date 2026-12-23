@@ -25,6 +25,11 @@ class StreamTransport {
   // host was configured.
   virtual bool ready() const = 0;
 
+  // True while the previous frame has not been picked up yet (ESP-NOW: the
+  // Hub has not polled for it). A caller with a queue keeps its frames there;
+  // sendFrame() would refuse one.
+  virtual bool busy() const { return false; }
+
   // Sends a fully-built NHO/Arduino/1 byte buffer. Returns true if the
   // send was attempted successfully (matches the existing
   // streamUdp.endPacket()==1 success semantics -- not a delivery

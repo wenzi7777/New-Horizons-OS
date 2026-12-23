@@ -137,8 +137,7 @@ class EspNowPairing {
   // main loop. See responseSendAwaitingCb_'s comment for why this exists.
   void handleSendStatus(bool ok);
 
-  // EspNowStreamTransport calls this once per loop(); returns true (and
-  // clears the flag) at most once per POLL received.
+  // EspNowStreamTransport calls this when it has a frame to send; returns true (and clears the flag) at most once per POLL received.
   bool consumePollPending();
 
   // Wired once from newhorizons_os.ino's setup(), before the recv callback
@@ -177,7 +176,7 @@ class EspNowPairing {
   bool parseHubMacFromConfig();
   void serviceDiscovery();
   void sendDiscoveryHello();
-  void onHubDiscovered(const uint8_t mac[6]);
+  void saveDiscoveredHubAndRestart();
   void failPairingAndRestart(const char* reason);
 
   Storage* storage_ = nullptr;
@@ -194,6 +193,12 @@ class EspNowPairing {
   // hubMacValid_-gated flow below by construction -- see service() and
   // handleEspNowRecv().
   bool discovering_ = false;
+  // Set by the recv callback, acted on by service(): saving the config and
+  // restarting must not run on the WiFi task. ESP.restart() stops WiFi, which
+  // that task would then be waiting on itself for, until a watchdog resets the
+  // chip.
+  uint8_t discoveredHubMac_[6] = {0};
+  volatile bool hubDiscovered_ = false;
 
   // Stamped unconditionally in begin() (regardless of discovering_), so
   // the shared kEspNowPairingTimeoutMs watchdog in service() covers both
@@ -306,6 +311,8 @@ class EspNowPairing {
   volatile bool responseSendCbFailed_ = false;
   uint8_t responseFragRetries_ = 0;
   uint32_t responseSendStartedUs_ = 0;
+  // Since when this reply has been waiting for the packets before it.
+  uint32_t responseQuietSinceUs_ = 0;
 
   // A reply too big for one frame, kept until the Hub has pulled every
   // page (see EspNowResultPager.h). Held through a pointer so releasing it

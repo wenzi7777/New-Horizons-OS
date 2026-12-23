@@ -233,6 +233,10 @@ void EspNowPairing::onPaired() {
 }
 
 void EspNowPairing::service() {
+  if (hubDiscovered_) {
+    saveDiscoveredHubAndRestart();
+    return;
+  }
   serviceCommand();
   serviceLinkStats();
   if (hubRequestFrameReady_) {
@@ -291,7 +295,10 @@ void EspNowPairing::handleEspNowRecv(const uint8_t mac[6], const uint8_t* data, 
   // reaches this branch, so it can't be misread as "found a new Hub".
   if (discovering_) {
     if (len == 1 && data[0] == kEspNowPairedMagic) {
-      onHubDiscovered(mac);
+      if (!hubDiscovered_) {  // the first Hub to answer wins
+        memcpy(discoveredHubMac_, mac, sizeof(discoveredHubMac_));
+        hubDiscovered_ = true;
+      }
     }
     return;  // no POLL/control traffic is meaningful before a hub_mac exists
   }
@@ -351,9 +358,8 @@ void EspNowPairing::sendDiscoveryHello() {
   arbiter_->send(AirtimeClass::Pairing, kEspNowBroadcastMac, payload, sizeof(payload));
 }
 
-void EspNowPairing::onHubDiscovered(const uint8_t mac[6]) {
-  if (!discovering_) return;  // guard against a stray duplicate callback before restart lands
-  discovering_ = false;
+void EspNowPairing::saveDiscoveredHubAndRestart() {
+  const uint8_t* mac = discoveredHubMac_;
   char macStr[18];
   snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2],
            mac[3], mac[4], mac[5]);
@@ -465,6 +471,16 @@ void EspNowPairing::serviceCommand() {
                     static_cast<unsigned>(responseFragsSent_),
                     static_cast<unsigned>(responseFragRetries_));
     }
+
+    // A sensor fragment or an ack may still be on its way; its callback must
+    // not be taken for this fragment's.
+    if (!arbiter_->quiet()) {
+      if (nowUs - responseQuietSinceUs_ < kEspNowResponseFragCbTimeoutUs) {
+        return;
+      }
+      arbiter_->forgetInFlight();
+    }
+    responseQuietSinceUs_ = nowUs;
 
     responseSendAwaitingCb_ = true;
     responseSendStartedUs_ = nowUs;
@@ -633,6 +649,7 @@ void EspNowPairing::startResponse(const uint8_t* data, size_t len) {
   responseFragRetries_ = 0;
   responseSendAwaitingCb_ = false;
   responseSendCbFailed_ = false;
+  responseQuietSinceUs_ = micros();
 }
 
 void EspNowPairing::serviceLinkStats() {

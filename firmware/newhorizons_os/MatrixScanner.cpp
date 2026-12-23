@@ -530,6 +530,9 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   //    A column sure to clip is left to step 2, whole (column 13 is not: its
   //    reading at the frame's Vref is what the leak compensation uses).
   for (size_t c = 0; c < colCount_; ++c) {
+    if (scanGapHook_ != nullptr) {
+      scanGapHook_();
+    }
     if (range_ && cols_[c] != kLeakColumnPin && range_->skipColumn(c)) {
       for (size_t r = 0; r < rowCount_; ++r) {
         frame.values[r * colCount_ + c] = 0.0f;
@@ -768,7 +771,8 @@ size_t MatrixScanner::drainQueuedPackets(StreamTransport& transport) {
   if (!sendStall_.mayTry(micros())) {
     return 0;
   }
-  while (streamBufferEnabled() && queueCount_ > 0 && sent < depth && transport.ready()) {
+  while (streamBufferEnabled() && queueCount_ > 0 && sent < depth && transport.ready() &&
+         !transport.busy()) {
     PacketSlot& slot = packetQueue_[queueTail_];
     if (slot.occupied && slot.len != 0) {
       const uint32_t udpStartUs = micros();
@@ -901,7 +905,7 @@ ScanHealth MatrixScanner::health() const {
   item.udpSendFailures = udpSendFailures_;
   item.lastUdpSendUs = lastUdpSendUs_;
   item.udpSendRefusals = sendStall_.refusals();
-  item.lostFrames = queueDroppedFrames_ + unbufferedLost_;
+  item.lostFrames = queueDroppedFrames_ + unbufferedLost_ + transportLost_;
   item.sendStalls = sendStall_.stalls();
   item.sendStallMaxUs = sendStall_.longestUs();
   item.lastSendErrno = sendStall_.lastErrno();
