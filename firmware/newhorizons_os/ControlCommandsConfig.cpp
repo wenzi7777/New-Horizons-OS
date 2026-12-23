@@ -1274,17 +1274,52 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
   // Pass 1: how big is each Rfb?
   RfbPass first;
   bool good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples), firstVref, first, failure);
+  // A large Rfb puts C on the rail there (100k from about 270 mV): those rows are
+  // read again at kCoarseLowMv, good for Rfb up to about 290k.
+  constexpr int kCoarseLowMv = 100;
+  int firstMv[kRows];
+  bool anySaturated = false;
+  for (size_t r = 0; r < rows; ++r) {
+    firstMv[r] = firstVref;
+    anySaturated = anySaturated || (first.rowOk(r) && isSaturatedMv(first.on[r]) && !isSaturatedMv(first.off[r]));
+  }
+  if (good && anySaturated && firstVref > kCoarseLowMv) {
+    RfbPass low;
+    good = measureRfbPass(*vref_, *scanner_, rows, static_cast<uint8_t>(samples), kCoarseLowMv, low, failure);
+    for (size_t r = 0; good && r < rows; ++r) {
+      if (first.rowOk(r) && isSaturatedMv(first.on[r]) && !isSaturatedMv(first.off[r]) && low.rowOk(r)) {
+        first.off[r] = low.off[r];
+        first.on[r] = low.on[r];
+        firstMv[r] = kCoarseLowMv;
+      }
+    }
+  }
   float coarse[kRows] = {0};
   float biggest = 0.0f;
+  bool allKnown = good;  // every row's Rfb, or that it has none
   if (good) {
     for (size_t r = 0; r < rows; ++r) {
       if (!first.rowOk(r)) {
+        allKnown = false;
         continue;  // every ADC read of this row failed: no value, reported below
       }
-      const float diff = first.off[r] > firstVref ? first.off[r] - firstVref : firstVref - first.off[r];
-      const float reference = diff <= firstVref * 0.05f ? first.off[r] : static_cast<float>(firstVref);
+      const float at = static_cast<float>(firstMv[r]);
+      const float reference = fabsf(first.off[r] - at) <= at * 0.05f ? first.off[r] : at;
       coarse[r] = rfbFromCalibration(first.on[r], reference);
       biggest = coarse[r] > biggest ? coarse[r] : biggest;
+      allKnown = allKnown && (coarse[r] > 0.0f || isSaturatedMv(first.off[r]) || !isSaturatedMv(first.on[r]));
+    }
+  }
+  // The strap guard needs every row's Rfb to judge D13, so on a board never
+  // calibrated it holds 700 mV, and the table would end there until a second
+  // calibration. Rfb is known now: judge D13 before choosing the table's top.
+  // The guard takes over again once the command is done.
+  if (allKnown && biggest > 0.0f && vref_->strapCeilingMv() <= kVrefStrapSafeMv &&
+      !scanner_->usesColumnPin(kStrapGpio)) {
+    good = vref_->setVrefMv(static_cast<uint32_t>(firstVref), failure, true);
+    if (good) {
+      delay(60);
+      StrapGuard::probe(*scanner_, coarse, rows, *vref_);  // unreadable: 700 mV stays
     }
   }
 
@@ -1458,6 +1493,9 @@ String ControlServer::cmdRfbMeasure(const CommandContext& ctx) {
     rowsJson += "{\"row\":" + String(static_cast<unsigned>(r));
     rowsJson += ",\"off_mv\":" + String(first.off[r], 1);
     rowsJson += ",\"on_mv\":" + String(first.on[r], 1);
+    if (firstMv[r] != firstVref) {
+      rowsJson += ",\"read_at_mv\":" + String(firstMv[r]);
+    }
     rowsJson += ",\"rfb_ohm\":" + String(static_cast<unsigned long>(result + 0.5f));
     rowsJson += ",\"offset_mv\":" + String(rowOffset, 1);
     rowsJson += ",\"method\":\"" + String(adcFailed ? "none" : (resolved ? "fit" : "single")) + "\"";

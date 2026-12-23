@@ -23,6 +23,10 @@ class StrapGuard {
   static constexpr uint8_t kProbeFrames = 4;
 
   void service(uint32_t nowMs, MatrixScanner& scanner, const RangeCompensator& range, VrefManager& vref);
+  // One probe of D13 and the ceiling its load allows. rfbOhm: per row, <= 0 for
+  // a row without feedback. False when a row that counts could not be read (the
+  // ceiling is left as it was). Calibration switch off, D13 not a column.
+  static bool probe(MatrixScanner& scanner, const float* rfbOhm, size_t rows, VrefManager& vref);
   // Before D13 joins the scan (set_matrix_layout): the ceiling drops first.
   static void beforeColumnSelected(VrefManager& vref);
 

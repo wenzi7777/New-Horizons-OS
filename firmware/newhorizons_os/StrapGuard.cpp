@@ -14,6 +14,24 @@ void StrapGuard::beforeColumnSelected(VrefManager& vref) {
 
 #if NHOS_BOARD_HAS_DAC_VREF
 
+bool StrapGuard::probe(MatrixScanner& scanner, const float* rfbOhm, size_t rows, VrefManager& vref) {
+  float released[kRows] = {0};
+  float driven[kRows] = {0};
+  bool ok[kRows] = {false};
+  if (!scanner.probeColumnPin(kStrapGpio, released, driven, ok, rows, kProbeFrames)) {
+    return false;
+  }
+  for (size_t r = 0; r < rows; ++r) {
+    if (rfbOhm[r] > 0.0f && !ok[r]) {
+      return false;  // ADC2 lost to Wi-Fi on a row that counts
+    }
+  }
+  const float load = strapLoadUs(released, driven, rfbOhm, rows, static_cast<float>(vref.vrefMv()));
+  const uint16_t ceiling = strapSafeVrefMv(load);
+  vref.setStrapCeiling(ceiling, ceiling >= kVrefAbsoluteMaxMv ? "clear" : "loaded", load);
+  return true;
+}
+
 void StrapGuard::service(uint32_t nowMs, MatrixScanner& scanner, const RangeCompensator& range,
                          VrefManager& vref) {
   if (!vref.available()) {
@@ -60,27 +78,15 @@ void StrapGuard::service(uint32_t nowMs, MatrixScanner& scanner, const RangeComp
         break;
     }
   }
-  float released[kRows] = {0};
-  float driven[kRows] = {0};
-  bool ok[kRows] = {false};
-  bool probed = verifiable && scanner.probeColumnPin(kStrapGpio, released, driven, ok, rows, kProbeFrames);
-  for (size_t r = 0; probed && r < rows; ++r) {
-    if (rfb[r] > 0.0f && !ok[r]) {
-      probed = false;  // ADC2 lost to Wi-Fi on a row that counts
-    }
-  }
-  if (!probed) {
+  if (!verifiable || !probe(scanner, rfb, rows, vref)) {
     if (!verifiable || !haveGood_ || nowMs - lastGoodMs_ > kStaleMs) {
       haveGood_ = false;
       vref.setStrapCeiling(kVrefStrapSafeMv, "unverified", -1.0f);
     }
     return;
   }
-  const float load = strapLoadUs(released, driven, rfb, rows, static_cast<float>(vref.vrefMv()));
-  const uint16_t ceiling = strapSafeVrefMv(load);
   haveGood_ = true;
   lastGoodMs_ = nowMs;
-  vref.setStrapCeiling(ceiling, ceiling >= kVrefAbsoluteMaxMv ? "clear" : "loaded", load);
 }
 
 #else

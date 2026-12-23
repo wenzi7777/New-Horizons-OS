@@ -244,7 +244,7 @@ bool MatrixScanner::usesColumnPin(uint8_t gpio) const {
 
 bool MatrixScanner::probeColumnPin(uint8_t gpio, float* releasedMv, float* drivenMv, bool* rowOk,
                                    size_t rows, uint8_t frames) {
-  if (!running_ || !releasedMv || !drivenMv || !rowOk || rows == 0 || rows > rowCount_ ||
+  if (!releasedMv || !drivenMv || !rowOk || rows == 0 || rows > rowCount_ ||
       rows > kRows || frames == 0 || usesColumnPin(gpio)) {
     return false;
   }
