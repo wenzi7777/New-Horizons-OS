@@ -221,6 +221,53 @@ void testHdrKeepsTheGear() {
   assert(p.rereadGear(cells, none, kR, kC, p.gear()) == p.gear());
 }
 
+void testClippedColumnIsReadAgainWhole() {
+  AutoRangePolicy& p = *fresh(true);
+  p.setGear(11, 0);
+  float g[kN];
+  for (size_t i = 0; i < kN; ++i) g[i] = 2.0f;
+  g[6] = 300.0f;  // clips at the frame's gear
+  AutoCell cells[kN];
+  frame(cells, g, p.gear());
+  uint8_t want[kN] = {};
+  want[6] = 1;
+  const uint32_t column = 1UL << (6 % kC);
+  // Not a column the frame re-reads (over budget): left alone.
+  assert(p.widenClippedColumns(cells, want, kR, kC, 0) == 0);
+  assert(p.widenClippedColumns(cells, want, kR, kC, column) == kR - 1);
+  for (size_t i = 0; i < kN; ++i) assert(want[i] == (i % kC == 6 % kC ? 1 : 0));
+  // The light rows do not move the gear the heavy cell asks for.
+  uint8_t heavy[kN] = {};
+  heavy[6] = 1;
+  assert(p.rereadGear(cells, want, kR, kC, p.gear()) == p.rereadGear(cells, heavy, kR, kC, p.gear()));
+  // Near the rail but not clipped: the row still holds, its column is right.
+  cells[6].rawMv = 2800.0f;
+  assert(p.wantsReread(cells[6].rawMv));
+  assert(p.widenClippedColumns(cells, heavy, kR, kC, column) == 0);
+}
+
+void testColumnSureToClipIsReadOnce() {
+  AutoRangePolicy& p = *fresh(true);
+  p.setGear(11, 0);
+  assert(p.clippedColumns(kR, kC) == 0);  // no frame yet
+  float g[kN];
+  for (size_t i = 0; i < kN; ++i) g[i] = 2.0f;
+  g[6] = 300.0f;
+  AutoCell cells[kN];
+  frame(cells, g, p.gear());
+  cells[6] = read(1, p.softFloorGear(), g[6]);  // re-read, so its conductance is known
+  cells[6].code = kCellLevel1;
+  assert(p.endFrame(cells, kR, kC, 16) == AutoDecision::Hold);
+  assert(p.clippedColumns(kR, kC) == 1UL << (6 % kC));
+  assert(p.clippedColumns(kR, kC - 1) == 0);  // another layout
+  // Released: read at the frame's gear again.
+  g[6] = 2.0f;
+  cells[6] = read(1, p.softFloorGear(), g[6]);
+  cells[6].code = kCellLevel1;
+  p.endFrame(cells, kR, kC, 32);
+  assert(p.clippedColumns(kR, kC) == 0);
+}
+
 void testHdrOverBudget() {
   AutoRangePolicy& p = *fresh(true);
   AutoPolicyConfig cfg;
@@ -301,6 +348,8 @@ int main() {
   testEstimate();
   testEarlyDrop();
   testHdrKeepsTheGear();
+  testClippedColumnIsReadAgainWhole();
+  testColumnSureToClipIsReadOnce();
   testHdrOverBudget();
   testRowsWithoutTableIgnored();
   testSanitize();

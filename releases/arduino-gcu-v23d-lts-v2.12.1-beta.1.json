@@ -1,0 +1,46 @@
+{
+  "changelog_url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/notes/v2.12.1-beta.1.md",
+  "firmware": {
+    "sha256": "3e84e88e5f47d810964e153e8168e508736df5d64f4c8ced9d1e18d651a92563",
+    "size": 1729792,
+    "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.12.1-beta.1.bin"
+  },
+  "latest": "v2.12.1-beta.1",
+  "model": "VD-CTL/R v2.3.D GCU LTS",
+  "product": "NHOS Arduino",
+  "protocol": "NHO/Arduino/1",
+  "factory": {
+    "chip": "esp32s3",
+    "flash": {
+      "freq": "80m",
+      "mode": "dio",
+      "size": "4MB"
+    },
+    "parts": [
+      {
+        "offset": 0,
+        "sha256": "66cf6c060fc857c8ea6d6812aab8e9b27448431846426218b6fb81526b31e564",
+        "size": 19968,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.12.1-beta.1.bootloader.bin"
+      },
+      {
+        "offset": 32768,
+        "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7",
+        "size": 3072,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.12.1-beta.1.partitions.bin"
+      },
+      {
+        "offset": 57344,
+        "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+        "size": 8192,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.12.1-beta.1.boot_app0.bin"
+      },
+      {
+        "offset": 65536,
+        "sha256": "3e84e88e5f47d810964e153e8168e508736df5d64f4c8ced9d1e18d651a92563",
+        "size": 1729792,
+        "url": "https://raw.githubusercontent.com/wenzi7777/New-Horizons-OS/v2.12.1-beta.1/releases/artifacts/newhorizons-os-gcu-v23d-lts-v2.12.1-beta.1.bin"
+      }
+    ]
+  }
+}

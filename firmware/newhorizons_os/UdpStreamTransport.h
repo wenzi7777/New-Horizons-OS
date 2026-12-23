@@ -49,6 +49,7 @@ class UdpStreamTransport : public StreamTransport {
 
  private:
   WiFiUDP udp_;
+  int socket_ = -1;  // udp_'s own socket, for sendFrame(); -1 = not found
   FindMeClient* findme_ = nullptr;
   bool started_ = false;
 };

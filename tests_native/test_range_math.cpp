@@ -864,7 +864,18 @@ void testLineAtZero() {
   assert(!lineAtZero(same, y1, 3, at));
 }
 
+void testTrackerSlotAllowed() {
+  // 45 fps: 22222 us.
+  assert(trackerSlotAllowed(16000, 6000, 45, false));
+  assert(!trackerSlotAllowed(17500, 5300, 45, false));
+  assert(trackerSlotAllowed(17500, 5300, 45, true));    // 14x13 with four clipping columns
+  assert(!trackerSlotAllowed(25000, 5300, 45, true));   // not without end
+  assert(!trackerSlotAllowed(40000, 5300, 45, true));   // past the limit already: no wrap
+  assert(!trackerSlotAllowed(40000, 5300, 45, false));
+}
+
 int main() {
+  testTrackerSlotAllowed();
   testSeriesCorrection();
   testRfbFromCalibration();
   testConductance();

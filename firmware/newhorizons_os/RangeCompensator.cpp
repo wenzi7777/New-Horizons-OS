@@ -690,6 +690,7 @@ void RangeCompensator::beginFrame(size_t rows, size_t cols, bool capture) {
   frameRows_ = rows;
   frameCols_ = cols;
   hdrColMask_ = 0;
+  skipColMask_ = 0;
   hdrLevel_ = 0;
   frameLevels_ = 0;
   frameHasCodes_ = false;
@@ -702,6 +703,7 @@ void RangeCompensator::beginFrame(size_t rows, size_t cols, bool capture) {
              v2_->policy.onGear(vrefMv_, v2_->policy.gear());
   if (frameV2_) {
     memset(v2_->want, 0, sizeof(v2_->want));
+    skipColMask_ = v2_->policy.clippedColumns(rows, cols);
   }
   // Adaptive readout: the frame at its dither offset (written at the end of
   // the last frame, so normally already settled), read at the Vref it is.
@@ -824,6 +826,28 @@ float RangeCompensator::process(size_t row, size_t col, uint8_t colPin, float ra
   return value;
 }
 
+bool RangeCompensator::skipColumn(size_t col) {
+  if (!frameV2_ || col >= frameCols_ || (skipColMask_ & (1UL << col)) == 0) {
+    return false;
+  }
+  for (size_t r = 0; r < frameRows_; ++r) {
+    const size_t i = r * frameCols_ + col;
+    AutoCell& cell = v2_->cells[i];
+    const bool counts = v2_->policy.rowInTable(r) && rfb_[r] > 0.0f;
+    // As if it had been read and clipped: the re-read's gear then comes from
+    // the cell's last conductance. Invalid until it is read.
+    cell.rawMv = counts ? kSaturationMv : 0.0f;
+    cell.gUs = 0.0f;
+    cell.code = kCellMain;
+    cell.gear = static_cast<uint8_t>(v2_->policy.gear());
+    v2_->want[i] = counts ? 1 : 0;
+    setCellStatus(r, col, CellStatus::Invalid);
+  }
+  hdrColMask_ |= (1UL << col);
+  framePeakMv_ = framePeakMv_ > kSaturationMv ? framePeakMv_ : kSaturationMv;
+  return true;
+}
+
 bool RangeCompensator::hdrBeginLevel(uint8_t level) {
   if (!frameV2_ || hdrColMask_ == 0 || vref_ == nullptr || level < 1 || level > 2 || level != hdrLevel_ + 1) {
     return false;
@@ -834,12 +858,12 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
     return false;
   }
   if (level == 1) {
-    // The column budget: the first columns only; the rest stay as read (a
-    // clipped one is lost and drops the frame's gear, AutoRangePolicy).
-    uint32_t keep = 0;
-    uint8_t n = 0;
+    // The column budget: those not read yet, then the first columns; the rest
+    // stay as read (a clipped one is lost and drops the frame's gear, AutoRangePolicy).
+    uint32_t keep = hdrColMask_ & skipColMask_;
+    uint8_t n = static_cast<uint8_t>(__builtin_popcount(keep));
     for (size_t c = 0; c < frameCols_; ++c) {
-      if ((hdrColMask_ & (1UL << c)) != 0 && n < policyCfg_.hdrMaxCols) {
+      if ((hdrColMask_ & ~keep & (1UL << c)) != 0 && n < policyCfg_.hdrMaxCols) {
         keep |= (1UL << c);
         ++n;
       }
@@ -877,6 +901,9 @@ bool RangeCompensator::hdrBeginLevel(uint8_t level) {
   if (!written) {
     return false;
   }
+  // The heavy cells alone chose the gear; a clipped one spoiled its column's
+  // other rows too.
+  p.widenClippedColumns(v2_->cells, v2_->want, frameRows_, frameCols_, hdrColMask_);
   hdrLevel_ = level;
   hdrGear_ = static_cast<uint8_t>(gear);
   if (gear < kCalTableMaxPoints) {
@@ -1307,31 +1334,51 @@ CellStatus RangeCompensator::cellStatus(size_t i) const {
 
 uint32_t RangeCompensator::trackerCostUs() const { return trackerCostEstUs_ + kVrefSettleUs; }
 
+bool RangeCompensator::trackerEntryStale(int e, uint32_t nowMs) const {
+  const uint32_t limit = readoutCfg_.maxAgeMs / 2;
+  for (size_t r = 0; r < kRows; ++r) {
+    if ((calRowMask_ & (1UL << r)) == 0 || !(rfb_[r] > 0.0f)) {
+      continue;
+    }
+    const BaselineFit& f = tracker_->fit[r][e];
+    if (!f.filled() || f.ageMs(nowMs) > limit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool RangeCompensator::trackerOverdue(uint32_t nowMs) const {
+  if (!adaptiveActive()) {
+    return false;
+  }
+  const int cur = entryFor(vrefMv_);
+  if (cur < 0 || trackerEntryStale(cur, nowMs)) {
+    return true;
+  }
+  if (v2Active()) {
+    for (size_t g = 0; g < v2_->policy.usableGears() && g < kCalTableMaxPoints; ++g) {
+      const uint32_t used = hdrGearUsedMs_[g];
+      if (used != 0 && nowMs - used <= kTrackerHotMs && trackerEntryStale(static_cast<int>(g), nowMs)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool RangeCompensator::trackerStarving(uint32_t nowMs) const {
   if (!adaptiveActive()) {
     return false;
   }
-  const uint32_t limit = readoutCfg_.maxAgeMs / 2;
-  auto stale = [&](int e) {
-    for (size_t r = 0; r < kRows; ++r) {
-      if ((calRowMask_ & (1UL << r)) == 0 || !(rfb_[r] > 0.0f)) {
-        continue;
-      }
-      const BaselineFit& f = tracker_->fit[r][e];
-      if (!f.filled() || f.ageMs(nowMs) > limit) {
-        return true;
-      }
-    }
-    return false;
-  };
   const int cur = entryFor(vrefMv_);
-  if (cur < 0 || stale(cur)) {
+  if (cur < 0 || trackerEntryStale(cur, nowMs)) {
     return true;
   }
   if (v2Active()) {
     const float ceiling = static_cast<float>(vref_->ceilingMv());
     for (size_t g = 0; g < v2_->policy.usableGears(); ++g) {
-      if (calPointsMv_[g] <= ceiling + 0.5f && stale(static_cast<int>(g))) {
+      if (calPointsMv_[g] <= ceiling + 0.5f && trackerEntryStale(static_cast<int>(g), nowMs)) {
         return true;
       }
     }

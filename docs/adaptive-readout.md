@@ -106,8 +106,11 @@ many slots as leave the frame rate where it would be without it (a 60 fps
 target that runs at 59 stays at 59). Only when a fit is half
 way to `max_age_ms` (or not filled) may it delay the next frame, and then only
 so far that frames still start at least `fps_floor` (default 45) times a
-second. If even that does not fit, the slot is skipped and counted; the fits
-age and their cells go invalid until there is time again.
+second. If even that does not fit, the slot is skipped and counted.
+v2.12.1: when the fit is one that frames use now (their own gear, or one HDR
+re-reads at), the limit is a third longer (`trackerSlotAllowed`). A 14x13
+matrix with four clipping columns fills 16 of the 22 ms, so it never got a
+slot: 0.8 a second, up to a quarter of the cells of those columns invalid.
 
 ## Settings and status
 

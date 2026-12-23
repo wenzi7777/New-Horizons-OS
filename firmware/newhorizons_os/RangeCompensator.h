@@ -39,7 +39,7 @@ struct ReadoutConfig {
   bool localSlope = true;    // a small signal divided by the ADC's local slope k
   bool fineAdc = true;       // readings keep their fraction of a mV (adc_curve::rawToMvFine)
   uint32_t maxAgeMs = 3000;  // a row/gear whose fit is older reads invalid
-  uint8_t fpsFloor = 45;     // the tracker may delay a frame only this far, and only when starving
+  uint8_t fpsFloor = 45;     // the tracker may delay a frame only this far, and only when starving (trackerSlotAllowed)
   float underMv = 1.0f;      // a signal below this reads "under" (0: never)
   int8_t diagCol = -1;       // >= 0: the tracker also reads this (open) column driven, against idle B
   bool sanitize();
@@ -96,6 +96,9 @@ class RangeCompensator {
   // (within fpsFloor), one slot, and a frame that had no time for one.
   uint32_t trackerCostUs() const;
   bool trackerStarving(uint32_t nowMs) const;
+  // The same for the gears frames use now (theirs and HDR's): without a slot
+  // soon, cells read invalid (RangeMath trackerSlotAllowed).
+  bool trackerOverdue(uint32_t nowMs) const;
   void trackerSlot(TrackerReadFn read, void* ctx, size_t rows, bool forced);
   void trackerSkipped() { ++trackerSkips_; }
   // TrackerPacer: whether a voluntary slot may run now, and each frame's start.
@@ -200,6 +203,9 @@ class RangeCompensator {
   float process(size_t row, size_t col, uint8_t colPin, float rawMv, float* adcMv = nullptr);
   void endFrame(uint32_t nowMs);
 
+  // Auto range v2: true when this column is sure to clip at the frame's Vref;
+  // the scanner then leaves it to the re-read, which reads all its rows.
+  bool skipColumn(size_t col);
   // Auto range v2's same-frame re-reads (docs/auto-range-v2-hdr.md), between
   // the frame's columns and endFrame. The scanner asks for a level, re-reads
   // the cells hdrWants() in the columns of hdrColumns() through
@@ -360,6 +366,7 @@ class RangeCompensator {
   size_t frameRows_ = 0;
   size_t frameCols_ = 0;
   bool frameV2_ = false;          // this frame is read under v2 (gear known)
+  uint32_t skipColMask_ = 0;      // columns read only at the re-read's Vref this frame
   uint32_t hdrColMask_ = 0;       // columns with cells to re-read at the coming level
   uint8_t hdrLevel_ = 0;          // levels begun this frame
   uint8_t hdrGear_ = 0;           // the level's gear
@@ -423,6 +430,7 @@ class RangeCompensator {
   uint8_t frameStatus_[(kCellStatusMaxCells + 3) / 4] = {};
   float leakActualMv_[kRows] = {0};
   float leakBMv_[kRows] = {0};
+  bool trackerEntryStale(int entry, uint32_t nowMs) const;  // a row past half of max_age_ms, or not filled
   // Tracker counters (since boot) and cost.
   uint32_t trackerSlots_ = 0;
   uint32_t trackerForced_ = 0;

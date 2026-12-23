@@ -502,6 +502,13 @@ struct TrackerPacer {
   void noteFrameStart(uint32_t lateUs, bool afterVoluntarySlot, bool afterForcedSlot);
 };
 
+// May a slot of `costUs` delay the next frame, `sinceStartUs` after the last
+// one's start? Normally only as far as frames still start fps_floor times a
+// second. `overdue` (a baseline in use expires soon, or is not there yet, and
+// its cells would read invalid): up to a third longer, or a frame that fills
+// the floor's period never got one. That is a slot a second or two.
+bool trackerSlotAllowed(uint32_t sinceStartUs, uint32_t costUs, uint8_t fpsFloor, bool overdue);
+
 // What a cell's value in a frame is (the cell_status TLV, wire.json).
 enum class CellStatus : uint8_t { Ok = 0, Under = 1, Over = 2, Invalid = 3 };
 static constexpr size_t kCellStatusMaxCells = 256;

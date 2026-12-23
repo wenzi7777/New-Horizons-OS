@@ -65,6 +65,10 @@ struct AutoCell {
   uint8_t gear = 0;      // the gear it was read at last
 };
 
+// How far past clipping a prediction must be to skip the read at the frame's
+// gear: more than the dither (+-26 mV of Vref) moves a reading at the rail.
+static constexpr float kClipSureMv = 150.0f;
+
 static constexpr size_t kAutoMaxCells = 196;  // v2.0.F: 14 x 14
 static constexpr size_t kAutoMaxCols = 32;
 static constexpr float kAutoUnknownUs = 1e30f;  // clipped: no upper bound on G
@@ -112,6 +116,19 @@ class AutoRangePolicy {
   // read in `cells` when that did not clip, else from its last unclipped frame;
   // with neither, the soft floor. Returns belowGear when there is no lower gear.
   size_t rereadGear(const AutoCell* cells, const uint8_t* want, size_t rows, size_t cols, size_t belowGear) const;
+  // A row that clips no longer holds its input at Vref, and through the
+  // calibration resistors (one per row, all on one node that floats outside a
+  // calibration) it pulls every other row read in the same column: an empty
+  // cell beside 10 kOhm at 2000 mV read 2 uS (16D4, 2026-12-23). So in the
+  // columns of colMask where a wanted cell clipped, marks every row in `want`:
+  // read again at a Vref where nothing clips. Returns the cells it added.
+  size_t widenClippedColumns(const AutoCell* cells, uint8_t* want, size_t rows, size_t cols, uint32_t colMask) const;
+  // The columns (bit per column) the coming frame need not read at its own gear:
+  // by the last frame's conductances a cell there would clip, so every row of
+  // it is read once, at the re-read's Vref (reading it twice cost 1 ms a
+  // column, which the baseline tracker needs). 0 when nothing is known, there is no lower gear, or
+  // they are more than a frame may re-read.
+  uint32_t clippedColumns(size_t rows, size_t cols) const;
   // Rows the table covers (rows outside it have no feedback and never count).
   bool rowInTable(size_t row) const { return row < table_.rows && row < 32 && (table_.rowMask & (1UL << row)); }
 
@@ -156,6 +173,8 @@ class AutoRangePolicy {
   uint8_t winGear_[kAutoMaxCells] = {};
   float frameG_[kAutoMaxCells] = {};
   uint8_t frameGear_[kAutoMaxCells] = {};
+  size_t frameRows_ = 0;      // the layout frameG_ is of; 0 = no frame yet
+  size_t frameCols_ = 0;
   uint32_t counts_[4] = {};
 };
 

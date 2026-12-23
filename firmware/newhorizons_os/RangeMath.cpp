@@ -919,6 +919,12 @@ void TrackerPacer::noteFrameStart(uint32_t lateUs, bool afterVoluntarySlot, bool
   }
 }
 
+bool trackerSlotAllowed(uint32_t sinceStartUs, uint32_t costUs, uint8_t fpsFloor, bool overdue) {
+  const uint32_t period = 1000000UL / (fpsFloor > 0 ? fpsFloor : 1);
+  const uint32_t limit = overdue ? period + period / 3 : period;
+  return sinceStartUs <= limit && costUs <= limit - sinceStartUs;
+}
+
 size_t encodeCellStatusTlv(uint8_t flags, const uint8_t* codes, size_t cells, uint8_t* out, size_t capacity) {
   const size_t codeBytes = (cells + 3) / 4;
   const size_t len = 1 + codeBytes;

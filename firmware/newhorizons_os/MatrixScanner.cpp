@@ -127,11 +127,11 @@ void MatrixScanner::serviceTracker() {
   const bool paced = range_->trackerPacerAllows();
   bool forced = false;
   if (!fits || !paced) {
-    const uint8_t floorFps = range_->readout().fpsFloor;
-    const uint32_t deadline = lastScanStartUs_ + 1000000UL / (floorFps > 0 ? floorFps : 1);
     // The floor is frame start to frame start: the next one may begin no later
-    // than the last one's start + 1/fps_floor.
-    if (range_->trackerStarving(millis()) && static_cast<int32_t>(deadline - now) >= static_cast<int32_t>(cost)) {
+    // than the last one's start + 1/fps_floor (a little later when overdue).
+    const uint32_t nowMs = millis();
+    if (range_->trackerStarving(nowMs) && trackerSlotAllowed(now - lastScanStartUs_, cost, range_->readout().fpsFloor,
+                                                             range_->trackerOverdue(nowMs))) {
       forced = true;
     } else {
       if (!fits && trackerSkipSeq_ != frameSeq_) {  // wanted, but no time (pacing is not a skip)
@@ -527,7 +527,17 @@ size_t MatrixScanner::scanIntoPacketPayload(uint8_t* out, size_t capacity, Matri
   // 1. Read every cell: frame.values holds the compensated reading (before the
   //    filter), frame.rawValues the ADC reading.
   uint16_t colMajorIdx = 0;
+  //    A column sure to clip is left to step 2, whole (column 13 is not: its
+  //    reading at the frame's Vref is what the leak compensation uses).
   for (size_t c = 0; c < colCount_; ++c) {
+    if (range_ && cols_[c] != kLeakColumnPin && range_->skipColumn(c)) {
+      for (size_t r = 0; r < rowCount_; ++r) {
+        frame.values[r * colCount_ + c] = 0.0f;
+        frame.rawValues[r * colCount_ + c] = 0.0f;
+      }
+      colMajorIdx += static_cast<uint16_t>(rowCount_);
+      continue;
+    }
     digitalWrite(cols_[c], LOW);
     delayMicroseconds(settleUs_);
     for (size_t r = 0; r < rowCount_; ++r) {

@@ -180,6 +180,8 @@ class ArduinoRewriteScaffoldTests(unittest.TestCase):
         self.assertIn("activeTransport->sendFrame", sketch)
         self.assertIn("udp_.begin(kUdpStreamPort)", transport_cpp)
         self.assertIn("WiFiUDP& udp()", transport_h)
+        # A frame is one datagram: WiFiUDP::write() would split it at 1460 bytes.
+        self.assertIn("sendto(socket_, data, len", transport_cpp)
         # Exactly one begin of the stream port in the wifi_udp transport.
         self.assertEqual(transport_cpp.count("udp_.begin(kUdpStreamPort)"), 1)
 

@@ -37,6 +37,7 @@ void AutoRangePolicy::setTable(const GearTable& table) {
   }
   haveWindow_ = false;
   settling_ = false;
+  frameRows_ = frameCols_ = 0;
   setCeilingMv(ceilingMv_);
   gear_ = keepMv > 0.0f ? gearAtOrBelow(keepMv) : 0;
 }
@@ -167,6 +168,40 @@ size_t AutoRangePolicy::rereadGear(const AutoCell* cells, const uint8_t* want, s
   return any ? level : belowGear;
 }
 
+size_t AutoRangePolicy::widenClippedColumns(const AutoCell* cells, uint8_t* want, size_t rows, size_t cols,
+                                            uint32_t colMask) const {
+  size_t added = 0;
+  if (cells == nullptr || want == nullptr || rows * cols > kAutoMaxCells) {
+    return added;
+  }
+  for (size_t c = 0; c < cols && c < kAutoMaxCols; ++c) {
+    if ((colMask & (1UL << c)) == 0) {
+      continue;
+    }
+    bool clipped = false;
+    for (size_t r = 0; r < rows && !clipped; ++r) {
+      const size_t i = r * cols + c;
+      clipped = want[i] != 0 && isSaturatedMv(cells[i].rawMv);
+    }
+    for (size_t r = 0; clipped && r < rows; ++r) {
+      const size_t i = r * cols + c;
+      if (want[i] == 0 && rowInTable(r)) {
+        want[i] = 1;
+        ++added;
+      }
+    }
+  }
+  return added;
+}
+
+uint32_t AutoRangePolicy::clippedColumns(size_t rows, size_t cols) const {
+  if (!config_.hdr || !ready() || gear_ == 0 || rows == 0 || rows != frameRows_ || cols != frameCols_) {
+    return 0;
+  }
+  const uint32_t mask = columnsAbove(gear_, kSaturationMv + kClipSureMv, frameG_, frameGear_, rows, cols);
+  return static_cast<size_t>(__builtin_popcount(mask)) <= budget() ? mask : 0;
+}
+
 uint32_t AutoRangePolicy::columnsAbove(size_t g, float thresholdMv, const float* gUs, const uint8_t* fromGear,
                                        size_t rows, size_t cols) const {
   uint32_t mask = 0;
@@ -247,6 +282,8 @@ AutoDecision AutoRangePolicy::endFrame(const AutoCell* cells, size_t rows, size_
     }
     winMax_[i] = winCur_[i] > winPrev_[i] ? winCur_[i] : winPrev_[i];
   }
+  frameRows_ = rows;
+  frameCols_ = cols;
   const size_t top = usable_ - 1;
   size_t next = gear_;
   AutoDecision why = AutoDecision::Hold;
